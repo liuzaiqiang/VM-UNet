@@ -34,4 +34,4 @@ ISIC Dice Best：
 ISIC 数据必须先从作者 README 下载约7:3预划分包：https://github.com/JCruan519/VM-UNet#1-prepare-the-dataset 。只解压原划分，不从 EMCAD 重新抽样。ISIC_ROOT=/实际作者包根目录 可覆盖；此前 EMCAD 三划分产生的检查点不能在新协议下直接测试，请使用旧提交或重新训练。训练日志记录 train/val 数量及文件内容指纹，测试核对指纹。作者 val/test 共用，因此结果并非独立测试。
 
 ### 文件夹复制/WinSCP/压缩包部署
-无需 .git 或 Git 命令；无法获得提交号时 config.json 的 git_commit 为 unknown，并记录警告后继续。不要用 git init 伪造源码版本。保留下载时的真实提交号便于追溯。原作者列出的 torchaudio 不用于本项目，因已复现与 Mamba 同进程退出冲突，从新版安装和验收中去除；已经安装的 vmunet 环境无需重建，验收使用新版 sh/verify_vmunet_env.py，正常退出码必须为0。
+安装、训练、验证及测试完全不读取 .git、不调用 Git、不记录 Git commit，也不会因缺少 .git 输出警告。原作者列出的 torchaudio 不用于本项目，因已复现与 Mamba 同进程退出冲突，从新版安装和验收中去除；已经安装的 vmunet 环境无需重建，验收使用新版 sh/verify_vmunet_env.py，正常退出码必须为0。
