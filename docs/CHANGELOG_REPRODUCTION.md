@@ -9,3 +9,6 @@
 
 ## Best/TopN 统一可选策略
 SELECTION_METRIC=loss/dice 同时控制 Best 与 Synapse TopN；默认 loss 保持作者 Best 依据（因此开启 TopN 时默认排名由旧 Dice 改为 Loss）。Loss 升序、Dice 降序；Best 不受门槛限制；同分保留早轮次；非法数值不入榜。Dice 门槛 TOP_N_THRESHOLD 默认80%，Loss 上限 TOP_N_LOSS_THRESHOLD 默认不限制；互斥。Synapse loss 采用训练集平均 Loss、dice 采用 test_vol Dice；ISIC 使用独立验证集 loss/作者全局 Dice。记录选择来源、指标及方向；保留 last.pth 最后一次保存、Synapse 无自动最终测试。额外修复队列前台 PID 字面量错误及评价 CSV 列不一致。未做 GPU 验证。
+
+## 每轮评价（不跳过 Epoch）
+替代上一版本的周期性评价：新科研训练入口每轮无条件调用 evaluate 一次，不受 SELECTION_METRIC 或 TOP_N_ENABLED 影响；Synapse 每轮计算全指标，TopN 复用同一次结果；ISIC 每轮独立验证。每轮记录 validation_history.csv、run.log，config.json 明确评价间隔为1。保留原选择指标来源、last 保存及最终自动测试策略。原作者历史入口不改动。新增 AST 回归测试；GPU 实机验证未执行。

@@ -16,13 +16,13 @@
     SELECTION_METRIC=dice TOP_N_ENABLED=1 TOP_N=5 TOP_N_THRESHOLD=80 SAVE_LAST=1 bash sh/run_seed_queue.sh synapse 42 42 42
     bash sh/run_seed_queue.sh isic17 42 2222 3407
     bash sh/run_seed_queue.sh isic18 42 2222 3407
-注意：SELECTION_METRIC=loss（默认）或 dice，同时控制 Best 与 Synapse TopN。Synapse loss 为训练集平均 Loss，dice 为12病例 test_vol 作者病例/器官平均 Dice；ISIC loss 为验证 Loss，dice 为作者缩放空间全局 Dice。Best 不受 TopN 门槛约束。Dice 模式 TOP_N_THRESHOLD 默认80（最低百分数）；Loss 模式 TOP_N_LOSS_THRESHOLD 可选（最高原始 Loss，默认无门槛）；两类阈值不能混用。榜满严格优于末位才入榜，同分保留较早轮次。Synapse loss 模式仅周期评价及入榜时补算全指标；dice 模式每轮评价（每100轮及冒烟时全指标，其他轮仅入榜时补算全指标）。测试恢复原权重选择策略元数据。选择策略进入目录、config.json、best.json、TopN记录和日志。test_vol Dice 选择存在测试集选择偏差。
+注意：SELECTION_METRIC=loss（默认）或 dice，同时控制 Best 与 Synapse TopN。Synapse loss 为训练集平均 Loss，dice 为12病例 test_vol 作者病例/器官平均 Dice；ISIC loss 为验证 Loss，dice 为作者缩放空间全局 Dice。Best 不受 TopN 门槛约束。Dice 模式 TOP_N_THRESHOLD 默认80（最低百分数）；Loss 模式 TOP_N_LOSS_THRESHOLD 可选（最高原始 Loss，默认无门槛）；两类阈值不能混用。榜满严格优于末位才入榜，同分保留较早轮次。所有数据集、所有选择模式均固定每个 Epoch 完成后评价一次，无周期跳过；Synapse 每轮在12病例 test_vol 上计算 Dice/HD95/IoU/ASSD，TopN 复用同一次评价结果，不重复推理；ISIC 每轮在独立 val 上计算 Loss/Dice（保留原指标口径）。正式训练每轮遍历完整评价集，SMOKE_TEST 仍按显式 MAX_EVAL_CASES 限制。训练耗时会因 Synapse 每轮全指标评价而增加。测试恢复原权重选择策略元数据。选择策略进入目录、config.json、best.json、TopN记录和日志。test_vol Dice 选择存在测试集选择偏差。
 自定义：SEED、MAX_EPOCHS、BATCH_SIZE、BASE_LR、IMG_SIZE、T_MAX、ETA_MIN、WEIGHT_DECAY、DROP_PATH、NUM_WORKERS、CUDA_VISIBLE_DEVICES、SAVE_LAST、SAVE_PNG、SMOKE_TEST。Shell CLI 还可覆盖。测试必须有同目录 config.json。
     CHECKPOINT=/实际路径/best.pth bash sh/start_test_synapse.sh
     CHECKPOINT=/实际路径/best.pth bash sh/start_test_isic17.sh
     CHECKPOINT=/实际路径/best.pth bash sh/start_test_isic18.sh
 验证：FOREGROUND=1 bash sh/_launch.sh val isic17 --checkpoint /实际路径/best.pth
-Synapse 的 val 和 test 均为同一 12 case；训练期间的评价和可选 TopN 监控保持原样，无独立评估。Synapse 正常训练结束后不再重新加载 best.pth、不执行最终自动测试；日志打印本次 best.pth 的绝对路径。需要测试时使用 CHECKPOINT=/实际路径/best.pth bash sh/start_test_synapse.sh（或显式指定其他候选权重），其同目录 config.json 用于恢复训练配置。ISIC2017/2018 仍在训练完成后自动加载本次运行目录的 best.pth 测试。
+Synapse 的 val 和 test 均为同一 12 case；训练期间每轮评价和可选 TopN 监控，无独立评估。Synapse 正常训练结束后不再重新加载 best.pth、不执行最终自动测试；日志打印本次 best.pth 的绝对路径。需要测试时使用 CHECKPOINT=/实际路径/best.pth bash sh/start_test_synapse.sh（或显式指定其他候选权重），其同目录 config.json 用于恢复训练配置。ISIC2017/2018 仍在训练完成后自动加载本次运行目录的 best.pth 测试。
 SAVE_LAST=0：不生成 last.pth；SAVE_LAST=1（默认）：所有训练轮次正常结束后、重新加载 best.pth 前，仅保存一次最后一轮权重，不逐轮保存或覆盖。提前中断或训练失败不保存 last.pth。队列的每个 seed 分别执行该规则；冒烟模式仅完成一轮且输出隔离。last.pth 为纯模型权重，不含 optimizer；不支持训练断点恢复，不能把它当恢复检查点。
 原 train.py/train_synapse.py 保留供对照，不推荐直接用于正式对比；新入口使用作者网络和损失，但 ISIC 改为共享三划分。输出含 config.json、日志、epoch CSV、权重、逐样本指标、无损 NPZ 及可选 PNG。
 

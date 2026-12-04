@@ -82,6 +82,3 @@ def selection_value(dataset, metric, train_loss, val):
         raise ValueError(f"Invalid {metric} selection value: {value}")
     return value
 
-def needs_evaluation(dataset, metric, epoch, smoke):
-    # Loss 排名无需每轮跑 Synapse 12 个病例；保留原周期评价。
-    return dataset != "synapse" or metric == "dice" or epoch % 100 == 0 or smoke

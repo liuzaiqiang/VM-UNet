@@ -8,6 +8,7 @@ export SAVE_LAST="${SAVE_LAST:-1}"
 # loss：训练集平均 Loss 最小；dice：12病例 test_vol Dice 最大（并非独立验证集）。
 # 同一参数同时控制 best.pth 与 TopN 排名；默认 loss 保留作者 Best 的选择依据。
 export SELECTION_METRIC="${SELECTION_METRIC:-loss}"
+# 固定每个 Epoch 评价一次，不设周期跳过开关；使用12病例 test_vol，并计算 Dice/HD95/IoU/ASSD，TopN 复用结果。
 # 0/1 控制是否启用 TopN；榜单数量默认5。Best 不受榜单门槛影响。
 export TOP_N_ENABLED="${TOP_N_ENABLED:-0}"
 export TOP_N="${TOP_N:-5}"

@@ -1,5 +1,5 @@
 import unittest
-from research_topn import admits, insert, better, selection_value, selection_split, needs_evaluation, validate_topn
+from research_topn import admits, insert, better, selection_value, selection_split, validate_topn
 
 class TopN(unittest.TestCase):
     def test_threshold(self):
@@ -41,7 +41,7 @@ class TopN(unittest.TestCase):
                 validate_topn(n,t,m)
         with self.assertRaises(ValueError):
             admits(.3,[{"selection_metric":"dice","selection_value":.8}],2,None,"loss")
-    def test_sources_and_frequency(self):
+    def test_sources(self):
         val={"loss":.2,"dice":.8,"author_global_dice":.9}
         self.assertEqual(selection_value("synapse","loss",.1,None),.1)
         self.assertEqual(selection_value("synapse","dice",.1,val),.8)
@@ -49,8 +49,8 @@ class TopN(unittest.TestCase):
             self.assertEqual(selection_value(ds,"loss",.1,val),.2)
             self.assertEqual(selection_value(ds,"dice",.1,val),.9)
         self.assertEqual(selection_split("synapse","dice"),"test_vol")
-        self.assertFalse(needs_evaluation("synapse","loss",1,0))
-        self.assertTrue(needs_evaluation("synapse","loss",100,0))
-        self.assertTrue(needs_evaluation("synapse","dice",1,0))
-        self.assertTrue(needs_evaluation("isic17","loss",1,0))
-        self.assertTrue(needs_evaluation("synapse","loss",1,1))
+
+
+
+
+

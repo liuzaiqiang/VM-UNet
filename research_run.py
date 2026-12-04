@@ -27,7 +27,7 @@ matplotlib.use("Agg")
 from matplotlib import colors
 from matplotlib import pyplot as plt
 from research_paths import PROJECT_ROOT, DATA_ROOT, PRETRAINED_WEIGHT
-from research_topn import admits, insert, better, validate_topn, selection_split, selection_value, needs_evaluation
+from research_topn import admits, insert, better, validate_topn, selection_split, selection_value
 from datasets.dataset import Synapse_dataset, RandomGenerator
 from models.vmunet.vmunet import VMUNet
 import utils
@@ -400,6 +400,10 @@ def main():
             raise RuntimeError(f"Checkpoint split mismatch: {k}")
     cfg=vars(a).copy()
     cfg.update(metadata,train_count=len(tr),val_count=len(va),test_count=len(te),git_commit=subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip(),python=platform.python_version(),torch=torch.__version__,cuda=torch.version.cuda,gpu=torch.cuda.get_device_name(),conda=os.environ.get("CONDA_PREFIX"),classes=CLASSES if a.dataset=="synapse" else ["lesion"],depths=[2,2,2,2],depths_decoder=[2,2,2,1],optimizer="AdamW",scheduler="CosineAnnealingLR",selection_split=selection_split(a.dataset,a.selection_metric if a.mode=="train" else a.checkpoint_selection_metric),selection_direction="min" if (a.selection_metric if a.mode=="train" else a.checkpoint_selection_metric)=="loss" else "max",selection_dice_definition="author_case_organ_mean" if a.dataset=="synapse" else "author_global_resized_confusion_dice",selection_uses_test_vol=(a.dataset=="synapse" and (a.selection_metric if a.mode=="train" else a.checkpoint_selection_metric)=="dice"))
+    if a.mode=="train":
+        cfg["validation_interval_epochs"]=1
+        cfg["validation_split"]="test_vol" if a.dataset=="synapse" else "val"
+        cfg["validation_full_synapse_metrics"]=a.dataset=="synapse"
     if a.mode=="train" and a.pretrain:
         cfg["pretrained_sha256"]=sha(a.pretrained_weight)
     if a.checkpoint:
@@ -477,20 +481,14 @@ def main():
         syn=a.dataset=="synapse"
         mode=a.selection_metric
         split=selection_split(a.dataset,mode)
-        val=None
-        full=None
-        if needs_evaluation(a.dataset,mode,epoch,a.smoke):
-            # Dice 模式每轮快速评价；Loss 模式仅保留 Synapse 周期评价。
-            do_full=syn and (mode=="loss" or epoch%100==0 or a.smoke)
-            val=evaluate(model,vl,a,criterion,full=do_full)
-            if do_full:
-                full=val
+        # 每个 epoch 无条件评价一次，与 Best 指标和 TopN 开关无关。
+        # Synapse 每轮计算完整指标（Dice/HD95/IoU/ASSD），候选直接复用同一结果。
+        # ISIC 使用独立 val；Synapse 使用 test_vol 监控集合，不是独立验证集。
+        val=evaluate(model,vl,a,criterion,full=syn)
         select=selection_value(a.dataset,mode,loss,val)
         candidate=syn and a.top_n_enabled and admits(select,board,a.top_n,a.top_n_effective_threshold,mode)
         if candidate:
-            # Loss 模式仅对入榜候选补算12病例指标；Dice 模式复用周期全指标。
-            if full is None:
-                full=evaluate(model,vl,a,criterion,full=True)
+            full=val
             if full["hd95"] is None:
                 raise RuntimeError("Missing full Synapse HD95 for candidate")
             name=f"epoch_{epoch:03d}_rank{mode}_{select if mode=='loss' else select*100:.8f}_dice_{full['dice']*100:.4f}_h95_{full['hd95']:.4f}.pth"
@@ -502,12 +500,11 @@ def main():
             for old in removed:
                 (run/old["checkpoint"]).unlink()
             log.info("TOPN metric=%s direction=%s entry=%s",mode,"min" if mode=="loss" else "max",entry)
-        # 固定 CSV 字段：快速评价与全指标评价不得改变列数和列顺序。
-        report=full if full is not None else val
-        if report is not None:
-            fields=("dice","hd95","loss","seconds","iou","assd_grid","iou_defined_count","assd_defined_count","author_global_dice","author_global_iou","author_accuracy")
-            row(run/"validation_history.csv",{"epoch":epoch,"split":"test_vol" if syn else "val",**{k:report.get(k) for k in fields}})
-            log.info("EVAL epoch=%d %s",epoch,report)
+        # 每个成功完成评价的 epoch 均持久化一行，不依赖是否入榜。
+        report=val
+        fields=("dice","hd95","loss","seconds","iou","assd_grid","iou_defined_count","assd_defined_count","author_global_dice","author_global_iou","author_accuracy")
+        row(run/"validation_history.csv",{"epoch":epoch,"split":"test_vol" if syn else "val",**{k:report.get(k) for k in fields}})
+        log.info("EVAL epoch=%d %s",epoch,report)
         # Best 与 TopN 使用同一个 selection_metric，但 Best 不受榜单阈值限制。
         if better(select,best,mode):
             save_state(run/"best.pth",model.state_dict())

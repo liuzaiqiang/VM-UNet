@@ -7,6 +7,7 @@
 export SAVE_LAST="${SAVE_LAST:-1}"
 # loss：独立验证集平均 Loss 最小；dice：独立验证集作者全局 Dice 最大。
 export SELECTION_METRIC="${SELECTION_METRIC:-loss}"
+# 固定每个 Epoch 评价一次，不设周期跳过开关；使用独立验证集，记录验证 Loss 和 Dice。
 # TOP_N_ENABLED 只适用于 Synapse。
 # CHECKPOINT 为测试权重绝对路径；必须同时保留同目录 config.json。
 # CONDA_BASE / CONDA_ENV_PREFIX 可针对每台服务器覆盖。
