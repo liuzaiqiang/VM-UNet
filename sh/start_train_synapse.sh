@@ -5,6 +5,17 @@
 # 最后一轮权重保存开关：0=完全不保存 last.pth；1=所有训练轮次正常结束后，仅保存一次最后一轮模型权重。
 # 不影响 best.pth 或 TopN；队列中每个 seed 独立执行本规则。可用外部 SAVE_LAST=0/1 覆盖。
 export SAVE_LAST="${SAVE_LAST:-1}"
+# loss：训练集平均 Loss 最小；dice：12病例 test_vol Dice 最大（并非独立验证集）。
+# 同一参数同时控制 best.pth 与 TopN 排名；默认 loss 保留作者 Best 的选择依据。
+export SELECTION_METRIC="${SELECTION_METRIC:-loss}"
+# 0/1 控制是否启用 TopN；榜单数量默认5。Best 不受榜单门槛影响。
+export TOP_N_ENABLED="${TOP_N_ENABLED:-0}"
+export TOP_N="${TOP_N:-5}"
+# Dice 模式可设 TOP_N_THRESHOLD=80（百分数，最低 Dice）；未设默认80。
+# Loss 模式可设 TOP_N_LOSS_THRESHOLD=0.3（原始 Loss，最高允许值）；未设无门槛。
+# 两类阈值不可混用。需要时在启动命令前设置，或取消下方相应注释。
+# export TOP_N_THRESHOLD=80
+# export TOP_N_LOSS_THRESHOLD=0.3
 # TOP_N_ENABLED 只适用于 Synapse。
 # 训练全部结束后不自动测试；日志记录 best.pth 绝对路径，需要时手动运行 start_test_synapse.sh。
 # CHECKPOINT 为测试权重绝对路径；必须同时保留同目录 config.json。

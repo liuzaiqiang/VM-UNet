@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # 队列仅在前一个训练 Python 进程退出后才启动下一个。重复种子合法。
+# SELECTION_METRIC=loss|dice 可通过环境变量传递给各次训练；Synapse TopN 自动使用同一策略。
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR/.."

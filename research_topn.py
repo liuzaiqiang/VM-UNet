@@ -1,13 +1,87 @@
-"""Synapse 监控榜：采用作者 Dice 口径，规则与指定 EMCAD 分支一致。"""
+"""共享 Best/TopN 选择策略；纯 Python，无 GPU 依赖。"""
 import math
 from decimal import Decimal
 
-def admits(dice, board, n, threshold):
-    if n < 1 or not math.isfinite(threshold) or not 0 <= threshold <= 100:
-        raise ValueError("TOP_N must be >=1; TOP_N_THRESHOLD must be in [0,100]")
-    return (math.isfinite(dice) and Decimal(str(dice))*100 >= Decimal(str(threshold))
-            and (len(board) < n or dice > min(x["dice"] for x in board)))
+def validate_metric(metric):
+    if metric not in ("loss", "dice"):
+        raise ValueError("SELECTION_METRIC must be loss or dice")
 
-def insert(board, entry, n):
-    rows = sorted([*board, entry], key=lambda x: (-x["dice"], x["epoch"]))
+def valid_value(value, metric):
+    validate_metric(metric)
+    return value is not None and math.isfinite(value) and value >= 0 and (metric != "dice" or value <= 1)
+
+def better(value, previous, metric):
+    """严格比较；同分保留较早轮次，非法数值不允许入榜。"""
+    if not valid_value(value, metric):
+        return False
+    if previous is None:
+        return True
+    if not valid_value(previous, metric):
+        raise ValueError("Invalid previous selection value")
+    return value < previous if metric == "loss" else value > previous
+
+def validate_topn(n, threshold, metric):
+    validate_metric(metric)
+    if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+        raise ValueError("TOP_N must be a positive integer")
+    if threshold is None:
+        return
+    if not math.isfinite(threshold) or threshold < 0 or (metric == "dice" and threshold > 100):
+        raise ValueError("Dice threshold must be in [0,100]; loss threshold must be finite and nonnegative")
+
+def rank_value(entry, metric):
+    # 兼容旧 Dice 榜单纯函数调用；新记录明确包含 selection_metric/value。
+    if entry.get("selection_metric", metric) != metric:
+        raise ValueError("Cannot mix loss and dice leaderboard entries")
+    value = entry["selection_value"] if "selection_value" in entry else entry[metric]
+    if not valid_value(value, metric):
+        raise ValueError("Invalid leaderboard value")
+    return value
+
+def admits(value, board, n, threshold, metric="dice"):
+    validate_topn(n, threshold, metric)
+    if not valid_value(value, metric):
+        return False
+    if threshold is not None:
+        if metric == "dice" and Decimal(str(value))*100 < Decimal(str(threshold)):
+            return False
+        if metric == "loss" and value > threshold:
+            return False
+    values = [rank_value(entry, metric) for entry in board]
+    if len(values) < n:
+        return True
+    worst = max(values) if metric == "loss" else min(values)
+    return better(value, worst, metric)
+
+def insert(board, entry, n, metric="dice"):
+    validate_topn(n, None, metric)
+    direction = 1 if metric == "loss" else -1
+    rows = sorted([*board, entry], key=lambda x: (direction*rank_value(x, metric), x["epoch"]))
     return rows[:n], rows[n:]
+
+def selection_split(dataset, metric):
+    validate_metric(metric)
+    if dataset == "synapse":
+        return "train" if metric == "loss" else "test_vol"
+    if dataset in ("isic17", "isic18"):
+        return "val"
+    raise ValueError("Unknown dataset")
+
+def selection_value(dataset, metric, train_loss, val):
+    split = selection_split(dataset, metric)
+    if split == "train":
+        value = train_loss
+    elif metric == "loss":
+        value = val["loss"]
+    elif dataset == "synapse":
+        value = val["dice"]
+    else:
+        # 作者 ISIC 指标：缩放空间全局混淆矩阵 Dice，而非逐图宏平均。
+        value = val["author_global_dice"]
+    if not valid_value(value, metric):
+        raise ValueError(f"Invalid {metric} selection value: {value}")
+    return value
+
+def needs_evaluation(dataset, metric, epoch, smoke):
+    # Loss 排名无需每轮跑 Synapse 12 个病例；保留原周期评价。
+    return dataset != "synapse" or metric == "dice" or epoch % 100 == 0 or smoke

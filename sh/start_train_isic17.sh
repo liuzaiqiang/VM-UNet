@@ -5,6 +5,8 @@
 # 最后一轮权重保存开关：0=完全不保存 last.pth；1=所有训练轮次正常结束后，仅保存一次最后一轮模型权重。
 # 不影响 best.pth 或 TopN；队列中每个 seed 独立执行本规则。可用外部 SAVE_LAST=0/1 覆盖。
 export SAVE_LAST="${SAVE_LAST:-1}"
+# loss：独立验证集平均 Loss 最小；dice：独立验证集作者全局 Dice 最大。
+export SELECTION_METRIC="${SELECTION_METRIC:-loss}"
 # TOP_N_ENABLED 只适用于 Synapse。
 # CHECKPOINT 为测试权重绝对路径；必须同时保留同目录 config.json。
 # CONDA_BASE / CONDA_ENV_PREFIX 可针对每台服务器覆盖。

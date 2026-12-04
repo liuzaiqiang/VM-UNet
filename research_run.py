@@ -27,7 +27,7 @@ matplotlib.use("Agg")
 from matplotlib import colors
 from matplotlib import pyplot as plt
 from research_paths import PROJECT_ROOT, DATA_ROOT, PRETRAINED_WEIGHT
-from research_topn import admits, insert
+from research_topn import admits, insert, better, validate_topn, selection_split, selection_value, needs_evaluation
 from datasets.dataset import Synapse_dataset, RandomGenerator
 from models.vmunet.vmunet import VMUNet
 import utils
@@ -68,12 +68,14 @@ def arg_parser():
     p = argparse.ArgumentParser()
     p.add_argument("mode", choices=["train", "val", "test"])
     p.add_argument("dataset", choices=["synapse", "isic17", "isic18"])
+    p.add_argument("--selection-metric", choices=["loss", "dice"], default="loss")
     for name, typ, default in [
         ("seed", int, 42), ("batch-size", int, 32), ("epochs", int, 300),
         ("lr", float, .001), ("eta-min", float, .00001), ("weight-decay", float, .01),
         ("img-size", int, None), ("t-max", int, None), ("drop-path", float, .2),
         ("num-workers", int, 0), ("amp", int, 0), ("save-last", int, 1),
-        ("top-n", int, 5), ("top-n-enabled", int, 0), ("top-n-threshold", float, 80.0),
+        ("top-n", int, 5), ("top-n-enabled", int, 0), ("top-n-threshold", float, None),
+        ("top-n-loss-threshold", float, None),
         ("smoke", int, 0), ("max-train-batches", int, 2), ("max-eval-cases", int, 1),
         ("save-png", int, 1), ("save-probability", int, 0), ("pretrain", int, 1),
         ("data-root", Path, DATA_ROOT), ("pretrained-weight", Path, PRETRAINED_WEIGHT),
@@ -98,6 +100,7 @@ def resolve(a):
             raise ValueError("Checkpoint dataset mismatch")
         for k in ("img_size", "drop_path", "seed", "batch_size", "epochs", "lr", "t_max", "eta_min", "weight_decay"):
             setattr(a, k, saved[k])
+        a.checkpoint_selection_metric = saved.get("selection_metric", "loss")
         a.saved_split_hashes = {k:v for k,v in saved.items() if k in ("manifest_sha256","summary_sha256","train_list_sha256","test_list_sha256")}
         if saved.get("smoke") and not a.smoke:
             raise ValueError("Smoke checkpoint requires --smoke 1; never use it for formal results")
@@ -112,8 +115,17 @@ def resolve(a):
         raise ValueError("Author ISIC path does not use AMP; keep AMP=0")
     if not syn and a.top_n_enabled:
         raise ValueError("TopN is Synapse-only")
-    if a.top_n_enabled:
-        admits(0, [], a.top_n, a.top_n_threshold)
+    if a.mode == "train":
+        if a.selection_metric == "loss" and a.top_n_threshold is not None:
+            raise ValueError("TOP_N_THRESHOLD is Dice-only; use TOP_N_LOSS_THRESHOLD for loss mode")
+        if a.selection_metric == "dice" and a.top_n_loss_threshold is not None:
+            raise ValueError("TOP_N_LOSS_THRESHOLD is loss-only; use TOP_N_THRESHOLD for dice mode")
+        if a.selection_metric == "dice" and a.top_n_threshold is None:
+            a.top_n_threshold = 80.0
+        a.top_n_effective_threshold = a.top_n_loss_threshold if a.selection_metric == "loss" else a.top_n_threshold
+        validate_topn(a.top_n, a.top_n_effective_threshold, a.selection_metric)
+    else:
+        a.top_n_effective_threshold = None
     if not 0 <= a.drop_path < 1 or a.lr <= 0 or a.eta_min < 0 or a.weight_decay < 0:
         raise ValueError("Invalid optimizer or drop path settings")
     a.data_root = a.data_root.expanduser().resolve()
@@ -133,7 +145,7 @@ def reserve(a):
         return p
     root = a.output_root / ("SMOKE_TEST" if a.smoke else a.dataset)
     root = root / a.dataset if a.smoke else root
-    base = root / f"img_{a.img_size}" / f"batch_{a.batch_size}" / f"epochs_{a.epochs}" / f"lr_{a.lr}" / f"tmax_{a.t_max}" / f"dp_{a.drop_path}" / f"seed_{a.seed}" / (a.mode+"_"+datetime.now().strftime("%Y%m%d%H%M%S"))
+    base = root / f"img_{a.img_size}" / f"batch_{a.batch_size}" / f"epochs_{a.epochs}" / f"lr_{a.lr}" / f"tmax_{a.t_max}" / f"dp_{a.drop_path}" / f"selection_{a.selection_metric if a.mode == 'train' else a.checkpoint_selection_metric}" / f"seed_{a.seed}" / (a.mode+"_"+datetime.now().strftime("%Y%m%d%H%M%S"))
     i = 0
     while True:
         p = Path(str(base)+(f"_{i:02d}" if i else ""))
@@ -386,13 +398,15 @@ def main():
         if metadata.get(k)!=v:
             raise RuntimeError(f"Checkpoint split mismatch: {k}")
     cfg=vars(a).copy()
-    cfg.update(metadata,train_count=len(tr),val_count=len(va),test_count=len(te),git_commit=subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip(),python=platform.python_version(),torch=torch.__version__,cuda=torch.version.cuda,gpu=torch.cuda.get_device_name(),conda=os.environ.get("CONDA_PREFIX"),classes=CLASSES if a.dataset=="synapse" else ["lesion"],depths=[2,2,2,2],depths_decoder=[2,2,2,1],optimizer="AdamW",scheduler="CosineAnnealingLR",selection="train_loss_original; optional test_vol monitoring" if a.dataset=="synapse" else "independent validation loss")
+    cfg.update(metadata,train_count=len(tr),val_count=len(va),test_count=len(te),git_commit=subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip(),python=platform.python_version(),torch=torch.__version__,cuda=torch.version.cuda,gpu=torch.cuda.get_device_name(),conda=os.environ.get("CONDA_PREFIX"),classes=CLASSES if a.dataset=="synapse" else ["lesion"],depths=[2,2,2,2],depths_decoder=[2,2,2,1],optimizer="AdamW",scheduler="CosineAnnealingLR",selection_split=selection_split(a.dataset,a.selection_metric if a.mode=="train" else a.checkpoint_selection_metric),selection_direction="min" if (a.selection_metric if a.mode=="train" else a.checkpoint_selection_metric)=="loss" else "max",selection_dice_definition="author_case_organ_mean" if a.dataset=="synapse" else "author_global_resized_confusion_dice",selection_uses_test_vol=(a.dataset=="synapse" and (a.selection_metric if a.mode=="train" else a.checkpoint_selection_metric)=="dice"))
     if a.mode=="train" and a.pretrain:
         cfg["pretrained_sha256"]=sha(a.pretrained_weight)
     if a.checkpoint:
         cfg["checkpoint_sha256"]=sha(a.checkpoint)
     atomic_json(run/"config.json",cfg)
     log.info("CONFIG %s",json.dumps(cfg,default=str,ensure_ascii=False))
+    if cfg["selection_uses_test_vol"]:
+        log.warning("Synapse Dice selection uses the shared 12-case test_vol; selected result is not an independent unbiased test estimate")
     model=VMUNet(input_channels=3,num_classes=9 if a.dataset=="synapse" else 1,depths=[2,2,2,2],depths_decoder=[2,2,2,1],drop_path_rate=a.drop_path,load_ckpt_path=str(a.pretrained_weight) if a.mode=="train" and a.pretrain else None)
     if a.mode=="train" and a.pretrain:
         log.info("Loading pretrained %s SHA256=%s",a.pretrained_weight,cfg["pretrained_sha256"])
@@ -416,7 +430,7 @@ def main():
     scheduler=torch.optim.lr_scheduler.CosineAnnealingLR(optimizer,T_max=a.t_max,eta_min=a.eta_min)
     scaler=torch.cuda.amp.GradScaler(enabled=bool(a.amp))
     train_loader=loader(tr,a.batch_size,True)
-    best=float("inf"); board=[]
+    best=None; board=[]
     for epoch in range(1,(1 if a.smoke else a.epochs)+1):
         model.train()
         torch.cuda.reset_peak_memory_stats()
@@ -460,28 +474,45 @@ def main():
         row(run/"train_history.csv",{"epoch":epoch,"loss":loss,"lr":lr,"seconds":elapsed,"peak_mib":peak})
         log.info("epoch=%d loss=%.6f time=%.2fs peak=%.1f MiB",epoch,loss,elapsed,peak)
         syn=a.dataset=="synapse"
+        mode=a.selection_metric
+        split=selection_split(a.dataset,mode)
         val=None
-        if not syn or a.top_n_enabled or epoch%100==0 or a.smoke:
-            val=evaluate(model,vl,a,criterion,full=syn and not a.top_n_enabled)
-            row(run/"validation_history.csv",{"epoch":epoch,**val})
-            log.info("EVAL epoch=%d %s",epoch,val)
-        if syn and a.top_n_enabled and admits(val["dice"],board,a.top_n,a.top_n_threshold):
-            full=evaluate(model,vl,a,criterion,full=True)
-            name=f"epoch_{epoch:03d}_dice_{full['dice']*100:.4f}_h95_{full['hd95']:.4f}.pth"
+        full=None
+        if needs_evaluation(a.dataset,mode,epoch,a.smoke):
+            # Dice 模式每轮快速评价；Loss 模式仅保留 Synapse 周期评价。
+            val=evaluate(model,vl,a,criterion,full=syn and mode=="loss")
+            if syn and mode=="loss":
+                full=val
+        select=selection_value(a.dataset,mode,loss,val)
+        candidate=syn and a.top_n_enabled and admits(select,board,a.top_n,a.top_n_effective_threshold,mode)
+        if candidate:
+            # Loss 模式仅对入榜候选补算12病例指标；Dice 模式复用周期全指标。
+            if full is None:
+                full=evaluate(model,vl,a,criterion,full=True)
+            if full["hd95"] is None:
+                raise RuntimeError("Missing full Synapse HD95 for candidate")
+            name=f"epoch_{epoch:03d}_{mode}_{select if mode=='loss' else select*100:.8f}_dice_{full['dice']*100:.4f}_h95_{full['hd95']:.4f}.pth"
             save_state(run/name,model.state_dict())
-            entry={"epoch":epoch,"dice":val["dice"],"full_dice":full["dice"],"hd95":full["hd95"],"iou":full["iou"],"assd_grid":full["assd_grid"],"checkpoint":name,"split":"test_vol"}
-            board,removed=insert(board,entry,a.top_n)
+            entry={"epoch":epoch,"selection_metric":mode,"selection_value":select,"selection_split":split,"train_loss":loss,"dice":full["dice"],"hd95":full["hd95"],"iou":full["iou"],"assd_grid":full["assd_grid"],"checkpoint":name,"evaluation_split":"test_vol"}
+            board,removed=insert(board,entry,a.top_n,mode)
             atomic_json(run/"synapse_topn.json",board)
             row(run/"synapse_topn_history.csv",entry)
             for old in removed:
                 (run/old["checkpoint"]).unlink()
-            log.info("TOPN monitoring entry=%s",entry)
-        # Synapse author best uses training loss, not the 12-case leaderboard.
-        select=loss if syn else val["loss"]
-        if select<best:
-            best=select
+            log.info("TOPN metric=%s direction=%s entry=%s",mode,"min" if mode=="loss" else "max",entry)
+        # 固定 CSV 字段：快速评价与全指标评价不得改变列数和列顺序。
+        report=full if full is not None else val
+        if report is not None:
+            fields=("dice","hd95","loss","seconds","iou","assd_grid","iou_defined_count","assd_defined_count","author_global_dice","author_global_iou","author_accuracy")
+            row(run/"validation_history.csv",{"epoch":epoch,"split":"test_vol" if syn else "val",**{k:report.get(k) for k in fields}})
+            log.info("EVAL epoch=%d %s",epoch,report)
+        # Best 与 TopN 使用同一个 selection_metric，但 Best 不受榜单阈值限制。
+        if better(select,best,mode):
             save_state(run/"best.pth",model.state_dict())
-            atomic_json(run/"best.json",{"epoch":epoch,"selection_value":best,"selection_split":"train" if syn else "val"})
+            best=select
+            atomic_json(run/"best.json",{"epoch":epoch,"selection_metric":mode,"selection_value":best,"selection_split":split,"direction":"min" if mode=="loss" else "max","train_loss":loss,"dice":report.get("dice") if report else None,"author_global_dice":report.get("author_global_dice") if report else None})
+            log.info("BEST updated epoch=%d metric=%s split=%s value=%.10g",epoch,mode,split,best)
+        log.info("SELECTION epoch=%d metric=%s split=%s value=%.10g best=%.10g",epoch,mode,split,select,best)
     # Only save the final epoch once, after successful completion of the training loop.
     # This must precede loading best.pth, otherwise last.pth would contain the best epoch.
     if a.save_last == 1:

@@ -6,3 +6,6 @@
 
 ## Synapse 取消训练结束后的自动测试
 仅在新科研入口 research_run.py 的训练收尾处，对 Synapse 打印本次 best.pth 的绝对路径并返回，不再加载 best.pth 或执行最终测试；独立测试入口保留。ISIC2017/2018 自动测试不变；训练期间评价、best/TopN/last 保存规则、网络及超参数不变。原作者旧入口 train_synapse.py 留作历史对照，不属于当前 Shell 启动流程。未进行 GPU 实机验证。
+
+## Best/TopN 统一可选策略
+SELECTION_METRIC=loss/dice 同时控制 Best 与 Synapse TopN；默认 loss 保持作者 Best 依据（因此开启 TopN 时默认排名由旧 Dice 改为 Loss）。Loss 升序、Dice 降序；Best 不受门槛限制；同分保留早轮次；非法数值不入榜。Dice 门槛 TOP_N_THRESHOLD 默认80%，Loss 上限 TOP_N_LOSS_THRESHOLD 默认不限制；互斥。Synapse loss 采用训练集平均 Loss、dice 采用 test_vol Dice；ISIC 使用独立验证集 loss/作者全局 Dice。记录选择来源、指标及方向；保留 last.pth 最后一次保存、Synapse 无自动最终测试。额外修复队列前台 PID 字面量错误及评价 CSV 列不一致。未做 GPU 验证。
