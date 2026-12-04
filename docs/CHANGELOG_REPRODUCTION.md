@@ -24,3 +24,6 @@ ISIC17/18 新旧入口默认使用作者预划分目录，train/val 两集合，
 
 ## 完全移除运行时 Git 绑定
 删除 Git 元数据读取辅助模块及其专用测试；训练、验证、测试不检查 .git，不调用 Git 命令，不写 git_commit 字段，不输出 Git 相关警告。保留已有 Git 管理文件供开发使用，不影响运行。其他模型及实验设置不变。
+
+## Synapse 每轮 Dice-only 评价与耗时记录
+参照 EMCAD 的两阶段评价：每个 epoch 在完整12病例上无条件计算 Dice，不计算 HD95/IoU/ASSD；仅 TopN 入榜候选额外执行完整评价，继续保存原有完整指标和榜单信息。两阶段分别输出开始/结束日志和 synapse_evaluation_timing.csv；常规 validation_history.csv 保留字段，未计算指标为空。候选第二次推理避免缓存全部体积；独立测试、ISIC、原模型及训练超参数均保持不变。GPU 和真实数据耗时仍需实测。

@@ -388,7 +388,10 @@ def main():
     if a.mode=="train":
         cfg["validation_interval_epochs"]=1
         cfg["validation_split"]="test_vol" if a.dataset=="synapse" else "val"
-        cfg["validation_full_synapse_metrics"]=a.dataset=="synapse"
+        cfg["validation_full_synapse_metrics"]=False
+        if a.dataset=="synapse":
+            cfg["synapse_epoch_metrics"]="dice_only"
+            cfg["synapse_full_metrics_policy"]="topn_candidate_only"
     if a.mode=="train" and a.pretrain:
         cfg["pretrained_sha256"]=sha(a.pretrained_weight)
     if a.checkpoint:
@@ -469,14 +472,22 @@ def main():
         syn=a.dataset=="synapse"
         mode=a.selection_metric
         split=selection_split(a.dataset,mode)
-        # 每个 epoch 无条件评价一次，与 Best 指标和 TopN 开关无关。
-        # Synapse 每轮计算完整指标（Dice/HD95/IoU/ASSD），候选直接复用同一结果。
-        # ISIC 使用作者共享 val/test；Synapse 使用 test_vol 监控集合。
-        val=evaluate(model,vl,a,criterion,full=syn)
+        # 每个 epoch 无条件评价，与 Best 指标及 TopN 开关无关。
+        # Synapse 常规评价只计算 Dice，避免每轮三维距离计算；ISIC 保持原逻辑。
+        # 仅 TopN 候选再做完整评价（与 EMCAD 两阶段机制一致）。
+        if syn:
+            log.info("SYNAPSE_DICE_START epoch=%d cases=%d",epoch,min(len(vl),a.max_eval_cases) if a.smoke else len(vl))
+        val=evaluate(model,vl,a,criterion,full=False)
+        if syn:
+            log.info("SYNAPSE_DICE_RESULT epoch=%d dice=%.6f dice_percent=%.4f seconds=%.4f",epoch,val["dice"],100*val["dice"],val["seconds"])
+            row(run/"synapse_evaluation_timing.csv",{"epoch":epoch,"phase":"dice_only","seconds":val["seconds"]})
         select=selection_value(a.dataset,mode,loss,val)
         candidate=syn and a.top_n_enabled and admits(select,board,a.top_n,a.top_n_effective_threshold,mode)
         if candidate:
-            full=val
+            log.info("SYNAPSE_TOPN_FULL_START epoch=%d metric=%s rank_value=%.10g",epoch,mode,select)
+            full=evaluate(model,vl,a,criterion,full=True)
+            row(run/"synapse_evaluation_timing.csv",{"epoch":epoch,"phase":"full_metrics","seconds":full["seconds"]})
+            log.info("SYNAPSE_TOPN_FULL_RESULT epoch=%d seconds=%.4f rank_dice=%.6f metrics=%s",epoch,full["seconds"],val["dice"],full)
             if full["hd95"] is None:
                 raise RuntimeError("Missing full Synapse HD95 for candidate")
             name=f"epoch_{epoch:03d}_rank{mode}_{select if mode=='loss' else select*100:.8f}_dice_{full['dice']*100:.4f}_h95_{full['hd95']:.4f}.pth"
@@ -488,7 +499,7 @@ def main():
             for old in removed:
                 (run/old["checkpoint"]).unlink()
             log.info("TOPN metric=%s direction=%s entry=%s",mode,"min" if mode=="loss" else "max",entry)
-        # 每个成功完成评价的 epoch 均持久化一行，不依赖是否入榜。
+        # 每轮常规 Dice 耗时及指标独立于 TopN 全指标耗时；其余列保留原 CSV 格式。
         report=val
         fields=("dice","hd95","loss","seconds","iou","assd_grid","iou_defined_count","assd_defined_count","author_global_dice","author_global_iou","author_accuracy")
         row(run/"validation_history.csv",{"epoch":epoch,"split":"test_vol" if syn else "val",**{k:report.get(k) for k in fields}})
