@@ -7,6 +7,7 @@ from utils import *
 
 from datetime import datetime
 from research_paths import DATA_ROOT, PRETRAINED_WEIGHT
+from research_isic import author_isic_root
 
 #  类 setting_config：封装一个模块或配置；先读初始化再读 forward/调用方法。 
 class setting_config:
@@ -29,10 +30,10 @@ class setting_config:
     datasets = 'isic18' 
     if datasets == 'isic18':
         #  实验配置：必须对照当前选中的数据集与分支判断是否生效。
-        data_path = str(DATA_ROOT / 'isic/target/ISIC2018') + '/'
+        data_path = str(author_isic_root(DATA_ROOT, 'isic18')) + '/'
     elif datasets == 'isic17':
         #  实验配置：必须对照当前选中的数据集与分支判断是否生效。
-        data_path = str(DATA_ROOT / 'isic/target/ISIC2017') + '/'
+        data_path = str(author_isic_root(DATA_ROOT, 'isic17')) + '/'
     else:
         raise Exception('datasets in not right!')
 

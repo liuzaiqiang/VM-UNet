@@ -1,6 +1,6 @@
 """VM-UNet 科研入口。网络、作者损失、优化器及学习率调度器沿用原实现。
 Synapse 使用 18/12 病例；TopN 是共享测试集合上的监控，不是独立无偏测试。
-ISIC 默认读取 EMCAD 已准备的 train/val/test；不同于论文 7:3 划分。
+ISIC 读取作者提供的预划分 train/val（约7:3）；验证及最终测试共用 val。
 """
 import argparse
 import csv
@@ -28,6 +28,7 @@ from matplotlib import colors
 from matplotlib import pyplot as plt
 from research_paths import PROJECT_ROOT, DATA_ROOT, PRETRAINED_WEIGHT
 from research_topn import admits, insert, better, validate_topn, selection_split, selection_value
+from research_isic import AUTHOR_PROTOCOL, author_isic_root, load_author_pairs, pair_digest, assert_disjoint
 from datasets.dataset import Synapse_dataset, RandomGenerator
 from models.vmunet.vmunet import VMUNet
 import utils
@@ -102,7 +103,15 @@ def resolve(a):
             setattr(a, k, saved[k])
         a.checkpoint_selection_metric = saved.get("selection_metric", "loss")
         a.selection_metric = a.checkpoint_selection_metric
-        a.saved_split_hashes = {k:v for k,v in saved.items() if k in ("manifest_sha256","summary_sha256","train_list_sha256","test_list_sha256")}
+        if not syn:
+            if saved.get("protocol") != AUTHOR_PROTOCOL:
+                raise ValueError("ISIC checkpoint was not trained with the author train/val protocol; use its original commit or retrain. Refusing to silently change evaluation data.")
+            if a.isic_root is None and saved.get("isic_root"):
+                a.isic_root = Path(saved["isic_root"])
+            for key in ("isic_train_sha256","isic_val_sha256"):
+                if not saved.get(key):
+                    raise ValueError(f"Missing ISIC checkpoint split fingerprint: {key}")
+        a.saved_split_hashes = {k:v for k,v in saved.items() if k in ("isic_train_sha256","isic_val_sha256","train_list_sha256","test_list_sha256")}
         if saved.get("smoke") and not a.smoke:
             raise ValueError("Smoke checkpoint requires --smoke 1; never use it for formal results")
     a.img_size = a.img_size or (224 if syn else 256)
@@ -133,7 +142,8 @@ def resolve(a):
     a.root_path = a.root_path or a.data_root/"Synapse/train_npz"
     a.volume_path = a.volume_path or a.data_root/"Synapse/test_vol_h5"
     a.list_dir = a.list_dir or a.data_root/"Synapse/lists/lists_Synapse"
-    a.isic_root = a.isic_root or a.data_root/"isic/target"/("ISIC2017" if a.dataset=="isic17" else "ISIC2018")
+    if not syn:
+        a.isic_root = (a.isic_root or author_isic_root(a.data_root,a.dataset)).expanduser().resolve()
     if a.mode == "train" and a.pretrain and not a.pretrained_weight.is_file():
         raise FileNotFoundError(f"Missing VMamba-S checkpoint: {a.pretrained_weight}")
     return a
@@ -180,24 +190,7 @@ def synapse_data(a):
 
 class ISIC(Dataset):
     def __init__(self, a, split):
-        root = a.isic_root/split
-        def index(folder, mask):
-            result = {}
-            for p in sorted(folder.iterdir()):
-                if not p.is_file() or p.suffix.lower() not in ((".png",) if mask else (".jpg",".jpeg",".png")):
-                    continue
-                key = p.stem.lower()
-                if mask and key.endswith("_segmentation"):
-                    key = key[:-13]
-                if key in result:
-                    raise ValueError(f"Duplicate ISIC sample {key}")
-                result[key] = p
-            return result
-        images, masks = index(root/"images", False), index(root/"masks", True)
-        if not images or set(images)!=set(masks):
-            raise ValueError(f"Unmatched image/mask IDs in {root}")
-        self.ids = sorted(images)
-        self.samples = [(images[k],masks[k]) for k in self.ids]
+        self.ids,self.samples = load_author_pairs(a.isic_root,split)
         self.training = split=="train"
         self.size = a.img_size
         ops = [utils.myNormalize(a.dataset, train=self.training), utils.myToTensor()]
@@ -226,17 +219,10 @@ class ISIC(Dataset):
 def datasets(a):
     if a.dataset=="synapse":
         return synapse_data(a)
-    manifest=a.isic_root/"split_manifest.csv"
-    summary=a.isic_root/"split_summary.json"
-    meta=json.loads(summary.read_text(encoding="utf-8"))
-    name="ISIC2017" if a.dataset=="isic17" else "ISIC2018"
-    protocol="official_train_val_test" if a.dataset=="isic17" else "emcad_80_10_10_image_level"
-    if meta.get("dataset_name")!=name or meta.get("protocol")!=protocol:
-        raise ValueError("Unexpected EMCAD ISIC split protocol")
-    tr,va,te=(ISIC(a,s) for s in ("train","val","test"))
-    if set(tr.ids)&set(va.ids) or set(tr.ids)&set(te.ids) or set(va.ids)&set(te.ids):
-        raise ValueError("ISIC split overlap")
-    return tr,va,te,{"manifest_sha256":sha(manifest),"summary_sha256":sha(summary),"protocol":protocol}
+    tr,va=(ISIC(a,s) for s in ("train","val"))
+    assert_disjoint(tr.ids,va.ids)
+    # 原作者没有独立 test 文件夹；最终测试必须使用完全相同的 val。
+    return tr,va,va,{"protocol":AUTHOR_PROTOCOL,"isic_train_sha256":pair_digest(tr.ids,tr.samples),"isic_val_sha256":pair_digest(va.ids,va.samples),"validation_split":"val","test_split":"val","validation_test_shared":True,"independent_test":False,"split_source":"author_prepartitioned_archive_user_supplied"}
 
 def author_dice(p,g):
     # 严格保留原作者空掩膜约定，包括 pred非空/GT空返回1。
@@ -410,6 +396,8 @@ def main():
         cfg["checkpoint_sha256"]=sha(a.checkpoint)
     atomic_json(run/"config.json",cfg)
     log.info("CONFIG %s",json.dumps(cfg,default=str,ensure_ascii=False))
+    if a.dataset!="synapse":
+        log.warning("ISIC author protocol: validation and final test share val; train=%d val/test=%d; root=%s; not an independent test",len(tr),len(va),a.isic_root)
     if cfg["selection_uses_test_vol"]:
         log.warning("Synapse Dice selection uses the shared 12-case test_vol; selected result is not an independent unbiased test estimate")
     model=VMUNet(input_channels=3,num_classes=9 if a.dataset=="synapse" else 1,depths=[2,2,2,2],depths_decoder=[2,2,2,1],drop_path_rate=a.drop_path,load_ckpt_path=str(a.pretrained_weight) if a.mode=="train" and a.pretrain else None)
@@ -425,7 +413,8 @@ def main():
         utils.cal_params_flops(model,a.img_size,log)
     criterion=utils.CeDiceLoss(9,[1,1]) if a.dataset=="synapse" else utils.BceDiceLoss(1,1)
     loader=lambda ds,b,shuffle: DataLoader(ds,batch_size=b,shuffle=shuffle,num_workers=a.num_workers,pin_memory=True)
-    vl,tl=loader(va,1,False),loader(te,1,False)
+    vl=loader(va,1,False)
+    tl=vl if te is va else loader(te,1,False)
     if a.mode!="train":
         model.load_state_dict(torch.load(a.checkpoint,map_location="cpu"),strict=True)
         log.info("Strict checkpoint loaded: %s",a.checkpoint)
@@ -483,7 +472,7 @@ def main():
         split=selection_split(a.dataset,mode)
         # 每个 epoch 无条件评价一次，与 Best 指标和 TopN 开关无关。
         # Synapse 每轮计算完整指标（Dice/HD95/IoU/ASSD），候选直接复用同一结果。
-        # ISIC 使用独立 val；Synapse 使用 test_vol 监控集合，不是独立验证集。
+        # ISIC 使用作者共享 val/test；Synapse 使用 test_vol 监控集合。
         val=evaluate(model,vl,a,criterion,full=syn)
         select=selection_value(a.dataset,mode,loss,val)
         candidate=syn and a.top_n_enabled and admits(select,board,a.top_n,a.top_n_effective_threshold,mode)
@@ -524,7 +513,7 @@ def main():
     if a.dataset == "synapse":
         log.info("TRAIN COMPLETE: Synapse final automatic test disabled; checkpoint=%s; use sh/start_test_synapse.sh for standalone testing", (run/"best.pth").resolve())
         return
-    # ISIC2017/2018 retain automatic testing of this run's best checkpoint.
+    # ISIC2017/2018 follow the author: automatic testing on the same val loader.
     model.load_state_dict(torch.load(run/"best.pth",map_location="cpu"),strict=True)
     log.info("Strict best checkpoint reload successful: %s", (run/"best.pth").resolve())
     log.info("FINAL %s",evaluate(model,tl,a,criterion,True,run))

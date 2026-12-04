@@ -12,3 +12,6 @@ SELECTION_METRIC=loss/dice 同时控制 Best 与 Synapse TopN；默认 loss 保�
 
 ## 每轮评价（不跳过 Epoch）
 替代上一版本的周期性评价：新科研训练入口每轮无条件调用 evaluate 一次，不受 SELECTION_METRIC 或 TOP_N_ENABLED 影响；Synapse 每轮计算全指标，TopN 复用同一次结果；ISIC 每轮独立验证。每轮记录 validation_history.csv、run.log，config.json 明确评价间隔为1。保留原选择指标来源、last 保存及最终自动测试策略。原作者历史入口不改动。新增 AST 回归测试；GPU 实机验证未执行。
+
+## ISIC 恢复作者协议（覆盖前述三划分历史记录）
+ISIC17/18 新旧入口默认使用作者预划分目录，train/val 两集合，最终测试和独立 test 命令共用 val；移除 EMCAD manifest 依赖、不重新抽样。新增样本内容指纹、旧协议权重拒绝及纯 Python 测试。保留每轮验证、Loss/Dice 可选、last 单次保存、Synapse 全部既有机制。未取得作者压缩包及 GPU 实测。
