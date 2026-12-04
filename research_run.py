@@ -482,8 +482,13 @@ def main():
             best=select
             save_state(run/"best.pth",model.state_dict())
             atomic_json(run/"best.json",{"epoch":epoch,"selection_value":best,"selection_split":"train" if syn else "val"})
-        if a.save_last:
-            save_state(run/"last.pth",model.state_dict())
+    # Only save the final epoch once, after successful completion of the training loop.
+    # This must precede loading best.pth, otherwise last.pth would contain the best epoch.
+    if a.save_last == 1:
+        save_state(run/"last.pth",model.state_dict())
+        log.info("LAST checkpoint saved once: epoch=%d path=%s", epoch, run/"last.pth")
+    else:
+        log.info("LAST checkpoint disabled: SAVE_LAST=0")
     model.load_state_dict(torch.load(run/"best.pth",map_location="cpu"),strict=True)
     log.info("Strict best checkpoint reload successful")
     log.info("FINAL %s",evaluate(model,tl,a,criterion,True,run))
