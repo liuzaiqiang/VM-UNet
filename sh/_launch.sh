@@ -12,15 +12,14 @@ export PYTHONHASHSEED="${SEED:-42}"
 # 同一个选择参数同时决定 Best 与 Synapse TopN 的排序方向。
 SELECTION_METRIC="${SELECTION_METRIC:-dice}"
 
-# Conda 两项可按服务器环境覆盖；不修改其他模型的环境。
-CONDA_BASE="${CONDA_BASE-/home/mlf/anaconda3}"
-CONDA_ENV_PREFIX="${CONDA_ENV_PREFIX-/home/mlf/anaconda3/envs/vmunet}"
-
-
-if [[ -n "$CONDA_BASE" ]]; then
-  source "$CONDA_BASE/etc/profile.d/conda.sh"
-  conda activate "$CONDA_ENV_PREFIX"
-fi
+# 安装、训练、测试共享配置，自动定位 Base；自定义值在 sh/env_config.sh。
+source sh/env_config.sh
+source sh/_conda_env.sh
+case "$SKIP_CONDA" in
+  0) vmunet_resolve_conda; vmunet_activate_conda ;;
+  1) echo "[CONDA] Explicit SKIP_CONDA=1; using current Python: $(command -v python)" ;;
+  *) vmunet_die "SKIP_CONDA must be 0 or 1"; exit 2 ;;
+esac
 
 # SAVE_LAST 仅控制最后一轮权重：0 不保存；1 正常结束训练后仅保存一次。
 # 不会逐轮写入或覆盖 last.pth；必须在重新加载 best.pth 之前保存。

@@ -1,8 +1,7 @@
 # VM-UNet 科研入口（2026-12-04）
 状态：远程代码改造，GPU/真实数据尚未验收，不应直接长训。所有命令从项目根目录执行。
 公共默认：项目上四级 data/Synapse、data/isic/vmunet/ISIC2017 或 ISIC2018（作者预划分，ISIC_ROOT 可覆盖）；预训练文件默认 pretrained_pth/vmamba/vmamba_small_e238_ema.pth（VMamba 子目录是新增约定，服务器实际目录未确认，允许 PRETRAINED_WEIGHT 覆盖）。
-安装：CONDA_BASE=/实际/anaconda3 CONDA_ENV_PREFIX=/实际/anaconda3/envs/vmunet bash sh/install_vmunet.sh
-安装日志在 logs；作者 wheel 来源见 README。如 ABI 不兼容，通过 CAUSAL_CONV_WHEEL、MAMBA_WHEEL 指定官方 wheel；不改 EMCAD 环境。
+安装：bash sh/install_vmunet.sh（自动探测 Conda Base，默认 Base/envs/vmunet）。自定义配置集中在 sh/env_config.sh 顶部，外部环境变量覆盖。安装与训练/测试共用同一解析方式；也可显式 CONDA_BASE=/实际/miniconda3 CONDA_ENV_PREFIX=/实际/envs/vmunet bash sh/install_vmunet.sh，后续训练须传相同覆盖值或写入共用配置。已有非脚本管理环境默认拒绝修改，确认后才设 ALLOW_EXISTING_ENV=1。VERIFY_GPU=0 仅用于无卡安装节点；默认执行实际 CUDA 算子和模型前反向测试。INSTALL_BACKGROUND=0 可前台安装。两个 Wheel 默认从项目上四级 wheels/vmunet 查找，或通过 CAUSAL_CONV_WHEEL/MAMBA_WHEEL 指定绝对路径；缺失自动从官方 GitHub release 下载精确匹配版本，不尝试源码编译。日志、PID、pip freeze 保存在 logs；不改 EMCAD/base 环境。
 预检（每项先独立运行、观察日志）：
     SMOKE_TEST=1 BATCH_SIZE=32 SAVE_PNG=0 bash sh/start_train_synapse.sh
     SMOKE_TEST=1 BATCH_SIZE=32 bash sh/start_train_isic17.sh

@@ -15,3 +15,6 @@ SELECTION_METRIC=loss/dice 同时控制 Best 与 Synapse TopN；默认 loss 保�
 
 ## ISIC 恢复作者协议（覆盖前述三划分历史记录）
 ISIC17/18 新旧入口默认使用作者预划分目录，train/val 两集合，最终测试和独立 test 命令共用 val；移除 EMCAD manifest 依赖、不重新抽样。新增样本内容指纹、旧协议权重拒绝及纯 Python 测试。保留每轮验证、Loss/Dice 可选、last 单次保存、Synapse 全部既有机制。未取得作者压缩包及 GPU 实测。
+
+## 跨服务器环境安装
+新增 sh/env_config.sh、sh/_conda_env.sh 共用定位，命令行覆盖 > 文件配置 > 自动探测；不写死用户路径。原作者核心版本保留，补充兼容版本约束，自动选择官方精确 wheel（本地优先），保护已有环境，pip check 和合成 GPU 前反向验收。CPU-only 安装明确标记未验证 GPU；实际网络下载及 GPU 验收尚未执行。
