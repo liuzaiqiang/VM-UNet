@@ -16,7 +16,7 @@
     SELECTION_METRIC=dice TOP_N_ENABLED=1 TOP_N=5 TOP_N_THRESHOLD=80 SAVE_LAST=1 bash sh/run_seed_queue.sh synapse 42 42 42
     bash sh/run_seed_queue.sh isic17 42 2222 3407
     bash sh/run_seed_queue.sh isic18 42 2222 3407
-注意：SELECTION_METRIC=loss（默认）或 dice，同时控制 Best 与 Synapse TopN。Synapse loss 为训练集平均 Loss，dice 为12病例 test_vol 作者病例/器官平均 Dice；ISIC loss 为验证 Loss，dice 为作者缩放空间全局 Dice。Best 不受 TopN 门槛约束。Dice 模式 TOP_N_THRESHOLD 默认80（最低百分数）；Loss 模式 TOP_N_LOSS_THRESHOLD 可选（最高原始 Loss，默认无门槛）；两类阈值不能混用。榜满严格优于末位才入榜，同分保留较早轮次。Synapse loss 模式仅周期评价及入榜时补算全指标；dice 模式每轮评价。选择策略进入目录、config.json、best.json、TopN记录和日志。test_vol Dice 选择存在测试集选择偏差。
+注意：SELECTION_METRIC=loss（默认）或 dice，同时控制 Best 与 Synapse TopN。Synapse loss 为训练集平均 Loss，dice 为12病例 test_vol 作者病例/器官平均 Dice；ISIC loss 为验证 Loss，dice 为作者缩放空间全局 Dice。Best 不受 TopN 门槛约束。Dice 模式 TOP_N_THRESHOLD 默认80（最低百分数）；Loss 模式 TOP_N_LOSS_THRESHOLD 可选（最高原始 Loss，默认无门槛）；两类阈值不能混用。榜满严格优于末位才入榜，同分保留较早轮次。Synapse loss 模式仅周期评价及入榜时补算全指标；dice 模式每轮评价（每100轮及冒烟时全指标，其他轮仅入榜时补算全指标）。测试恢复原权重选择策略元数据。选择策略进入目录、config.json、best.json、TopN记录和日志。test_vol Dice 选择存在测试集选择偏差。
 自定义：SEED、MAX_EPOCHS、BATCH_SIZE、BASE_LR、IMG_SIZE、T_MAX、ETA_MIN、WEIGHT_DECAY、DROP_PATH、NUM_WORKERS、CUDA_VISIBLE_DEVICES、SAVE_LAST、SAVE_PNG、SMOKE_TEST。Shell CLI 还可覆盖。测试必须有同目录 config.json。
     CHECKPOINT=/实际路径/best.pth bash sh/start_test_synapse.sh
     CHECKPOINT=/实际路径/best.pth bash sh/start_test_isic17.sh

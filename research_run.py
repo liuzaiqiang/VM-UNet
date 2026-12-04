@@ -101,6 +101,7 @@ def resolve(a):
         for k in ("img_size", "drop_path", "seed", "batch_size", "epochs", "lr", "t_max", "eta_min", "weight_decay"):
             setattr(a, k, saved[k])
         a.checkpoint_selection_metric = saved.get("selection_metric", "loss")
+        a.selection_metric = a.checkpoint_selection_metric
         a.saved_split_hashes = {k:v for k,v in saved.items() if k in ("manifest_sha256","summary_sha256","train_list_sha256","test_list_sha256")}
         if saved.get("smoke") and not a.smoke:
             raise ValueError("Smoke checkpoint requires --smoke 1; never use it for formal results")
@@ -480,8 +481,9 @@ def main():
         full=None
         if needs_evaluation(a.dataset,mode,epoch,a.smoke):
             # Dice 模式每轮快速评价；Loss 模式仅保留 Synapse 周期评价。
-            val=evaluate(model,vl,a,criterion,full=syn and mode=="loss")
-            if syn and mode=="loss":
+            do_full=syn and (mode=="loss" or epoch%100==0 or a.smoke)
+            val=evaluate(model,vl,a,criterion,full=do_full)
+            if do_full:
                 full=val
         select=selection_value(a.dataset,mode,loss,val)
         candidate=syn and a.top_n_enabled and admits(select,board,a.top_n,a.top_n_effective_threshold,mode)
@@ -491,7 +493,7 @@ def main():
                 full=evaluate(model,vl,a,criterion,full=True)
             if full["hd95"] is None:
                 raise RuntimeError("Missing full Synapse HD95 for candidate")
-            name=f"epoch_{epoch:03d}_{mode}_{select if mode=='loss' else select*100:.8f}_dice_{full['dice']*100:.4f}_h95_{full['hd95']:.4f}.pth"
+            name=f"epoch_{epoch:03d}_rank{mode}_{select if mode=='loss' else select*100:.8f}_dice_{full['dice']*100:.4f}_h95_{full['hd95']:.4f}.pth"
             save_state(run/name,model.state_dict())
             entry={"epoch":epoch,"selection_metric":mode,"selection_value":select,"selection_split":split,"train_loss":loss,"dice":full["dice"],"hd95":full["hd95"],"iou":full["iou"],"assd_grid":full["assd_grid"],"checkpoint":name,"evaluation_split":"test_vol"}
             board,removed=insert(board,entry,a.top_n,mode)
