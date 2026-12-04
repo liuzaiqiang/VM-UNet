@@ -1,7 +1,7 @@
 # VM-UNet 安装/训练/测试共用的用户配置。优先级：命令行环境变量 > 此文件 > 自动探测。
 # 只需修改本文件顶部，所有脚本一致生效。空字符串表示自动查找，不写死任何用户或服务器路径。
 CONDA_BASE="${CONDA_BASE:-/home/mlf/anaconda3}"
-CONDA_ENV_PREFIX="${CONDA_ENV_PREFIX:-}"
+CONDA_ENV_PREFIX="${CONDA_ENV_PREFIX:-/home/mlf/anaconda3/envs/vmunet}"
 CONDA_ENV_NAME="${CONDA_ENV_NAME:-vmunet}"
 # 可手动指定 Wheel 文件或目录。空目录默认项目上四级 wheels/vmunet；缺失则下载官方 release。
 WHEEL_DIR="${WHEEL_DIR:-}"
