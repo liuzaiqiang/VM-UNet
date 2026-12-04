@@ -6,6 +6,7 @@
 # 不影响 best.pth 或 TopN；队列中每个 seed 独立执行本规则。可用外部 SAVE_LAST=0/1 覆盖。
 export SAVE_LAST="${SAVE_LAST:-1}"
 # TOP_N_ENABLED 只适用于 Synapse。
+# 训练全部结束后不自动测试；日志记录 best.pth 绝对路径，需要时手动运行 start_test_synapse.sh。
 # CHECKPOINT 为测试权重绝对路径；必须同时保留同目录 config.json。
 # CONDA_BASE / CONDA_ENV_PREFIX 可针对每台服务器覆盖。
 set -euo pipefail

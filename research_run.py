@@ -489,8 +489,14 @@ def main():
         log.info("LAST checkpoint saved once: epoch=%d path=%s", epoch, run/"last.pth")
     else:
         log.info("LAST checkpoint disabled: SAVE_LAST=0")
+    # Synapse training and standalone testing are separate tasks.
+    # Keep in-training monitoring and checkpoint selection unchanged.
+    if a.dataset == "synapse":
+        log.info("TRAIN COMPLETE: Synapse final automatic test disabled; checkpoint=%s; use sh/start_test_synapse.sh for standalone testing", (run/"best.pth").resolve())
+        return
+    # ISIC2017/2018 retain automatic testing of this run's best checkpoint.
     model.load_state_dict(torch.load(run/"best.pth",map_location="cpu"),strict=True)
-    log.info("Strict best checkpoint reload successful")
+    log.info("Strict best checkpoint reload successful: %s", (run/"best.pth").resolve())
     log.info("FINAL %s",evaluate(model,tl,a,criterion,True,run))
 
 if __name__=="__main__":

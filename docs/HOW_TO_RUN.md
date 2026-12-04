@@ -22,6 +22,6 @@
     CHECKPOINT=/实际路径/best.pth bash sh/start_test_isic17.sh
     CHECKPOINT=/实际路径/best.pth bash sh/start_test_isic18.sh
 验证：FOREGROUND=1 bash sh/_launch.sh val isic17 --checkpoint /实际路径/best.pth
-Synapse 的 val 和 test 均为同一 12 case；仅监控用途，无独立评估。训练自动重载 best 后测试。
+Synapse 的 val 和 test 均为同一 12 case；训练期间的评价和可选 TopN 监控保持原样，无独立评估。Synapse 正常训练结束后不再重新加载 best.pth、不执行最终自动测试；日志打印本次 best.pth 的绝对路径。需要测试时使用 CHECKPOINT=/实际路径/best.pth bash sh/start_test_synapse.sh（或显式指定其他候选权重），其同目录 config.json 用于恢复训练配置。ISIC2017/2018 仍在训练完成后自动加载本次运行目录的 best.pth 测试。
 SAVE_LAST=0：不生成 last.pth；SAVE_LAST=1（默认）：所有训练轮次正常结束后、重新加载 best.pth 前，仅保存一次最后一轮权重，不逐轮保存或覆盖。提前中断或训练失败不保存 last.pth。队列的每个 seed 分别执行该规则；冒烟模式仅完成一轮且输出隔离。last.pth 为纯模型权重，不含 optimizer；不支持训练断点恢复，不能把它当恢复检查点。
 原 train.py/train_synapse.py 保留供对照，不推荐直接用于正式对比；新入口使用作者网络和损失，但 ISIC 改为共享三划分。输出含 config.json、日志、epoch CSV、权重、逐样本指标、无损 NPZ 及可选 PNG。
