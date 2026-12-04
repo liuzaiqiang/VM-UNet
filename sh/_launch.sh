@@ -39,6 +39,7 @@ case "$SELECTION_METRIC" in
 esac
 # 训练轮数、batch、学习率均可覆盖，不强制和 EMCAD 相同。
 args=("$MODE" "$DATASET" --seed "${SEED:-42}" --batch-size "${BATCH_SIZE:-32}" --epochs "${MAX_EPOCHS:-300}" --lr "${BASE_LR:-0.001}" --eta-min "${ETA_MIN:-0.00001}" --weight-decay "${WEIGHT_DECAY:-0.01}" --drop-path "${DROP_PATH:-0.2}" --num-workers "${NUM_WORKERS:-0}" --amp "${USE_AMP:-0}" --save-last "$SAVE_LAST" --selection-metric "$SELECTION_METRIC" --top-n-enabled "${TOP_N_ENABLED:-0}" --top-n "${TOP_N:-5}" --smoke "${SMOKE_TEST:-0}" --max-train-batches "${MAX_TRAIN_BATCHES:-2}" --max-eval-cases "${MAX_EVAL_CASES:-1}" --save-png "${SAVE_PNG:-1}" --save-probability "${SAVE_PROBABILITY:-0}" --pretrain "${USE_PRETRAIN:-1}")
+
 # 默认路径由 Python 解析上四级；显式环境变量仅在用户设置后覆盖。
 for pair in TOP_N_THRESHOLD:top-n-threshold TOP_N_LOSS_THRESHOLD:top-n-loss-threshold IMG_SIZE:img-size T_MAX:t-max DATA_ROOT:data-root PRETRAINED_WEIGHT:pretrained-weight OUTPUT_ROOT:output-root CHECKPOINT:checkpoint ISIC_ROOT:isic-root ROOT_PATH:root-path VOLUME_PATH:volume-path LIST_DIR:list-dir; do
   key="${pair%%:*}"; flag="${pair#*:}"
