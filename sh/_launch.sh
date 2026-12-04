@@ -3,26 +3,36 @@
 set -euo pipefail
 MODE="$1"; DATASET="$2"; shift 2
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-# Conda 两项可按服务器环境覆盖；不修改其他模型的环境。
-CONDA_BASE="${CONDA_BASE-/home/mlf/anaconda3}"
-CONDA_ENV_PREFIX="${CONDA_ENV_PREFIX-/home/mlf/anaconda3/envs/vmunet}"
-if [[ -n "$CONDA_BASE" ]]; then
-  source "$CONDA_BASE/etc/profile.d/conda.sh"
-  conda activate "$CONDA_ENV_PREFIX"
-fi
+
 # 物理 GPU 编号由外部指定，Python 不再覆盖。
 export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-${CUDA_DEVICE:-0}}"
 # 默认作者实验随机种子，允许队列覆盖；同一 seed 可重复。
 export PYTHONHASHSEED="${SEED:-42}"
+
+# 同一个选择参数同时决定 Best 与 Synapse TopN 的排序方向。
+SELECTION_METRIC="${SELECTION_METRIC:-dice}"
+
+# Conda 两项可按服务器环境覆盖；不修改其他模型的环境。
+CONDA_BASE="${CONDA_BASE-/home/mlf/anaconda3}"
+CONDA_ENV_PREFIX="${CONDA_ENV_PREFIX-/home/mlf/anaconda3/envs/vmunet}"
+
+
+if [[ -n "$CONDA_BASE" ]]; then
+  source "$CONDA_BASE/etc/profile.d/conda.sh"
+  conda activate "$CONDA_ENV_PREFIX"
+fi
+
 # SAVE_LAST 仅控制最后一轮权重：0 不保存；1 正常结束训练后仅保存一次。
 # 不会逐轮写入或覆盖 last.pth；必须在重新加载 best.pth 之前保存。
 SAVE_LAST="${SAVE_LAST:-1}"
+
 case "$SAVE_LAST" in
   0|1) ;;
   *) echo "[ERROR] SAVE_LAST must be 0 or 1: $SAVE_LAST" >&2; exit 2 ;;
 esac
-# 同一个选择参数同时决定 Best 与 Synapse TopN 的排序方向。
-SELECTION_METRIC="${SELECTION_METRIC:-loss}"
+
+
+
 case "$SELECTION_METRIC" in
   loss|dice) ;;
   *) echo "[ERROR] SELECTION_METRIC must be loss or dice: $SELECTION_METRIC" >&2; exit 2 ;;
