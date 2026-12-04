@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # 队列仅在前一个训练 Python 进程退出后才启动下一个。重复种子合法。
 set -euo pipefail
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR/.."
 if (( $# < 2 )); then echo "Usage: $0 synapse|isic17|isic18 seed [seed...]"; exit 2; fi
 dataset="$1"; shift
 case "$dataset" in synapse|isic17|isic18) ;; *) exit 2;; esac
@@ -9,7 +10,7 @@ for seed in "$@"; do [[ "$seed" =~ ^[0-9]+$ ]] || exit 2; done
 mkdir -p logs
 if [[ "${QUEUE_CHILD:-0}" != 1 ]]; then
   log="logs/queue_${dataset}_$(date +%Y%m%d_%H%M%S)_$$.log"
-  QUEUE_CHILD=1 nohup bash "$0" "$dataset" "$@" >"$log" 2>&1 </dev/null &
+  QUEUE_CHILD=1 nohup bash "$SCRIPT_DIR/run_seed_queue.sh" "$dataset" "$@" >"$log" 2>&1 </dev/null &
   echo "$!" >"${log%.log}.pid"
   echo "QUEUE_PID=$! LOG=$log"
   exit 0

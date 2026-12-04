@@ -15,7 +15,7 @@ source "$CONDA_BASE/etc/profile.d/conda.sh"
 if [[ ! -d "$CONDA_ENV_PREFIX/conda-meta" ]]; then conda create -y -p "$CONDA_ENV_PREFIX" python=3.8; fi
 conda activate "$CONDA_ENV_PREFIX"
 python -m pip install torch==1.13.0 torchvision==0.14.0 torchaudio==0.13.0 --extra-index-url https://download.pytorch.org/whl/cu117
-python -m pip install packaging timm==0.4.12 pytest chardet yacs termcolor submitit tensorboardX triton==2.0.0 scikit-learn matplotlib thop h5py SimpleITK scikit-image medpy ml-collections
+python -m pip install packaging timm==0.4.12 pytest chardet yacs termcolor submitit tensorboardX triton==2.0.0 scikit-learn matplotlib thop h5py SimpleITK scikit-image medpy ml-collections segmentation-mask-overlay==0.3.4 einops
 # 官方提供的 wheel 可用绝对路径覆盖；否则 pip 尝试安装对应版本，失败立即退出。
 python -m pip install "${CAUSAL_CONV_WHEEL:-causal_conv1d==1.0.0}" "${MAMBA_WHEEL:-mamba_ssm==1.0.1}"
 python -c 'import torch, mamba_ssm, causal_conv1d; print(torch.__version__,torch.version.cuda,torch.cuda.is_available())'

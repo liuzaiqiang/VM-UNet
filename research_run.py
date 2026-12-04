@@ -25,6 +25,7 @@ from medpy import metric
 import matplotlib
 matplotlib.use("Agg")
 from matplotlib import colors
+from matplotlib import pyplot as plt
 from research_paths import PROJECT_ROOT, DATA_ROOT, PRETRAINED_WEIGHT
 from research_topn import admits, insert
 from datasets.dataset import Synapse_dataset, RandomGenerator
@@ -97,6 +98,9 @@ def resolve(a):
             raise ValueError("Checkpoint dataset mismatch")
         for k in ("img_size", "drop_path", "seed", "batch_size", "epochs", "lr", "t_max", "eta_min", "weight_decay"):
             setattr(a, k, saved[k])
+        a.saved_split_hashes = {k:v for k,v in saved.items() if k in ("manifest_sha256","summary_sha256","train_list_sha256","test_list_sha256")}
+        if saved.get("smoke") and not a.smoke:
+            raise ValueError("Smoke checkpoint requires --smoke 1; never use it for formal results")
     a.img_size = a.img_size or (224 if syn else 256)
     a.t_max = a.t_max or (100 if syn else 50)
     if a.img_size < 32 or a.img_size % 32 or a.batch_size < 1 or a.epochs < 1 or a.t_max < 1 or a.num_workers < 0:
@@ -257,6 +261,15 @@ def export(p, name, image, gt, pred, a, probability=None):
     if image.ndim==3 and gt.ndim==3:
         for i in range(len(gt)):
             export_png(p,f"{name}_{i:04d}",image[i],gt[i],pred[i],COLOR_NAMES)
+            # 对照 EMCAD 原图叠加 API、颜色字典顺序、mask alpha、DPI；真实像素掩膜另存。
+            from segmentation_mask_overlay import overlay_masks
+            cmap={k:colors.CSS4_COLORS[k] for k in COLOR_NAMES}
+            for kind,labels in (("gt",gt[i]),("pred",pred[i])):
+                fig=overlay_masks(image[i],[labels==c for c in range(1,9)],labels=CLASSES,colors=cmap,mask_alpha=.5)
+                try:
+                    fig.savefig(p/f"{name}_{i}_{kind}.png",bbox_inches="tight",dpi=300)
+                finally:
+                    plt.close(fig)
     else:
         export_png(p,name,image,gt,pred,["red"])
 
@@ -273,7 +286,7 @@ def export_png(p,name,image,gt,pred,palette):
 @torch.no_grad()
 def evaluate(model,loader,a,criterion,full=False,output=None):
     model.eval()
-    scores=[]; hd=[]; losses=[]; counts=np.zeros(4,dtype=np.int64)
+    scores=[]; hd=[]; ious=[]; assds=[]; losses=[]; counts=np.zeros(4,dtype=np.int64)
     start=time.perf_counter()
     for i,item in enumerate(loader):
         if a.smoke and i>=a.max_eval_cases:
@@ -291,12 +304,17 @@ def evaluate(model,loader,a,criterion,full=False,output=None):
                 d=author_dice(pp,gg)
                 h=utils.calculate_metric_percase(pp.copy(),gg.copy())[1] if full else None
                 case.append(d)
+                iou=assd=None
                 if full:
                     hd.append(h)
-                if output:
                     both=pp.any() and gg.any()
                     union=(pp|gg).sum()
-                    row(output/"per_sample.csv",{"case":name,"organ":label,"dice_author":d,"hd95_author":h,"iou":float((pp&gg).sum()/union) if union else None,"assd_grid":float(metric.binary.assd(pp,gg)) if both else None})
+                    iou=float((pp&gg).sum()/union) if union else None
+                    assd=float(metric.binary.assd(pp,gg)) if both else None
+                    if iou is not None: ious.append(iou)
+                    if assd is not None: assds.append(assd)
+                if output:
+                    row(output/"per_sample.csv",{"case":name,"organ":label,"dice_author":d,"hd95_author":h,"iou":iou,"assd_grid":assd})
             scores.extend(case)
             if output:
                 export(output/"predictions",name,im,gt,pred,a)
@@ -319,12 +337,40 @@ def evaluate(model,loader,a,criterion,full=False,output=None):
     if not scores:
         raise RuntimeError("No evaluated samples")
     result={"dice":float(np.mean(scores)),"hd95":float(np.mean(hd)) if hd else None,"loss":float(np.mean(losses)) if losses else None,"seconds":time.perf_counter()-start}
+    if a.dataset=="synapse" and full:
+        result.update(iou=float(np.mean(ious)) if ious else None,assd_grid=float(np.mean(assds)) if assds else None,iou_defined_count=len(ious),assd_defined_count=len(assds))
     if a.dataset!="synapse":
         tp,fp,fn,tn=map(int,counts)
         result.update(author_global_dice=2*tp/max(2*tp+fp+fn,1),author_global_iou=tp/max(tp+fp+fn,1),author_accuracy=(tp+tn)/max(tp+tn+fp+fn,1))
     if output:
         atomic_json(output/"metrics.json",result)
     return result
+
+def load_author_pretrain(model,path,log):
+    """一次读取权重，严格沿用作者 encoder/decoder 名称映射，不静默忽略尺寸错误。"""
+    raw=torch.load(path,map_location="cpu")["model"]
+    target=model.vmunet.state_dict()
+    decoder={}
+    for k,v in raw.items():
+        for stage in range(4):
+            old=f"layers.{stage}."
+            if old in k:
+                decoder[k.replace(old,f"layers_up.{3-stage}.")]=v
+                break
+    loaded=set()
+    for label,source in (("encoder",raw),("decoder",decoder)):
+        matched={k:v for k,v in source.items() if k in target}
+        mismatches=[(k,tuple(v.shape),tuple(target[k].shape)) for k,v in matched.items() if v.shape!=target[k].shape]
+        log.info("PRETRAIN %s matched=%s unexpected=%s mismatches=%s",label,sorted(matched),sorted(set(source)-set(matched)),mismatches)
+        if mismatches or not matched:
+            raise RuntimeError(f"Invalid {label} pretrained mapping: {mismatches}")
+        target.update(matched)
+        loaded.update(matched)
+    model.vmunet.load_state_dict(target,strict=True)
+    parameters=dict(model.vmunet.named_parameters())
+    n=sum(v.numel() for k,v in parameters.items() if k in loaded)
+    total=sum(v.numel() for v in parameters.values())
+    log.info("PRETRAIN randomly initialized or nonloaded parameters=%s, parameter element coverage=%d/%d (%.4f%%)",sorted(set(parameters)-loaded),n,total,100*n/total)
 
 def main():
     a=resolve(arg_parser().parse_args())
@@ -334,7 +380,11 @@ def main():
     run=reserve(a)
     logging.basicConfig(level=logging.INFO,format="%(asctime)s %(message)s",handlers=[logging.FileHandler(run/"run.log",encoding="utf-8"),logging.StreamHandler()])
     log=logging.getLogger("vmunet")
+    (run/"run.pid").write_text(str(os.getpid())+"\n")
     tr,va,te,metadata=datasets(a)
+    for k,v in getattr(a,"saved_split_hashes",{}).items():
+        if metadata.get(k)!=v:
+            raise RuntimeError(f"Checkpoint split mismatch: {k}")
     cfg=vars(a).copy()
     cfg.update(metadata,train_count=len(tr),val_count=len(va),test_count=len(te),git_commit=subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip(),python=platform.python_version(),torch=torch.__version__,cuda=torch.version.cuda,gpu=torch.cuda.get_device_name(),conda=os.environ.get("CONDA_PREFIX"),classes=CLASSES if a.dataset=="synapse" else ["lesion"],depths=[2,2,2,2],depths_decoder=[2,2,2,1],optimizer="AdamW",scheduler="CosineAnnealingLR",selection="train_loss_original; optional test_vol monitoring" if a.dataset=="synapse" else "independent validation loss")
     if a.mode=="train" and a.pretrain:
@@ -346,7 +396,7 @@ def main():
     model=VMUNet(input_channels=3,num_classes=9 if a.dataset=="synapse" else 1,depths=[2,2,2,2],depths_decoder=[2,2,2,1],drop_path_rate=a.drop_path,load_ckpt_path=str(a.pretrained_weight) if a.mode=="train" and a.pretrain else None)
     if a.mode=="train" and a.pretrain:
         log.info("Loading pretrained %s SHA256=%s",a.pretrained_weight,cfg["pretrained_sha256"])
-        model.load_from()
+        load_author_pretrain(model,a.pretrained_weight,log)
         log.info("Pretrained load completed without exception")
     model=model.cuda()
     log.info("MODEL %s",model)
@@ -385,7 +435,19 @@ def main():
             if not torch.isfinite(loss):
                 raise FloatingPointError("Nonfinite loss")
             scaler.scale(loss).backward()
+            if a.smoke:
+                scaler.unscale_(optimizer)
+                grads=[(k,p) for k,p in model.named_parameters() if p.grad is not None]
+                if not grads or any(not torch.isfinite(p.grad).all() for _,p in grads):
+                    raise FloatingPointError("Missing or nonfinite smoke gradients")
+                key,p=next(((k,p) for k,p in grads if p.grad.abs().max()>0),("",None))
+                if p is None: raise RuntimeError("All smoke gradients zero")
+                before=p.detach().clone()
             scaler.step(optimizer); scaler.update()
+            if a.smoke:
+                if torch.equal(before,p.detach()):
+                    raise RuntimeError(f"Smoke parameter failed to update: {key}")
+                log.info("SMOKE gradient and parameter update verified for %s",key)
             losses.append(loss.item())
             if i%20==0:
                 log.info("epoch=%d iter=%d loss=%.6f lr=%g",epoch,i,loss.item(),lr)
@@ -407,7 +469,7 @@ def main():
             full=evaluate(model,vl,a,criterion,full=True)
             name=f"epoch_{epoch:03d}_dice_{full['dice']*100:.4f}_h95_{full['hd95']:.4f}.pth"
             save_state(run/name,model.state_dict())
-            entry={"epoch":epoch,"dice":val["dice"],"hd95":full["hd95"],"checkpoint":name,"split":"test_vol"}
+            entry={"epoch":epoch,"dice":val["dice"],"full_dice":full["dice"],"hd95":full["hd95"],"iou":full["iou"],"assd_grid":full["assd_grid"],"checkpoint":name,"split":"test_vol"}
             board,removed=insert(board,entry,a.top_n)
             atomic_json(run/"synapse_topn.json",board)
             row(run/"synapse_topn_history.csv",entry)
