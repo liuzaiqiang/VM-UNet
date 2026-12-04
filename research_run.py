@@ -9,7 +9,6 @@ import json
 import logging
 import os
 import platform
-import subprocess
 import time
 from datetime import datetime
 from pathlib import Path
@@ -27,6 +26,7 @@ matplotlib.use("Agg")
 from matplotlib import colors
 from matplotlib import pyplot as plt
 from research_paths import PROJECT_ROOT, DATA_ROOT, PRETRAINED_WEIGHT
+from research_provenance import get_git_commit
 from research_topn import admits, insert, better, validate_topn, selection_split, selection_value
 from research_isic import AUTHOR_PROTOCOL, author_isic_root, load_author_pairs, pair_digest, assert_disjoint
 from datasets.dataset import Synapse_dataset, RandomGenerator
@@ -385,7 +385,7 @@ def main():
         if metadata.get(k)!=v:
             raise RuntimeError(f"Checkpoint split mismatch: {k}")
     cfg=vars(a).copy()
-    cfg.update(metadata,train_count=len(tr),val_count=len(va),test_count=len(te),git_commit=subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip(),python=platform.python_version(),torch=torch.__version__,cuda=torch.version.cuda,gpu=torch.cuda.get_device_name(),conda=os.environ.get("CONDA_PREFIX"),classes=CLASSES if a.dataset=="synapse" else ["lesion"],depths=[2,2,2,2],depths_decoder=[2,2,2,1],optimizer="AdamW",scheduler="CosineAnnealingLR",selection_split=selection_split(a.dataset,a.selection_metric if a.mode=="train" else a.checkpoint_selection_metric),selection_direction="min" if (a.selection_metric if a.mode=="train" else a.checkpoint_selection_metric)=="loss" else "max",selection_dice_definition="author_case_organ_mean" if a.dataset=="synapse" else "author_global_resized_confusion_dice",selection_uses_test_vol=(a.dataset=="synapse" and (a.selection_metric if a.mode=="train" else a.checkpoint_selection_metric)=="dice"))
+    cfg.update(metadata,train_count=len(tr),val_count=len(va),test_count=len(te),git_commit=get_git_commit(PROJECT_ROOT, log),python=platform.python_version(),torch=torch.__version__,cuda=torch.version.cuda,gpu=torch.cuda.get_device_name(),conda=os.environ.get("CONDA_PREFIX"),classes=CLASSES if a.dataset=="synapse" else ["lesion"],depths=[2,2,2,2],depths_decoder=[2,2,2,1],optimizer="AdamW",scheduler="CosineAnnealingLR",selection_split=selection_split(a.dataset,a.selection_metric if a.mode=="train" else a.checkpoint_selection_metric),selection_direction="min" if (a.selection_metric if a.mode=="train" else a.checkpoint_selection_metric)=="loss" else "max",selection_dice_definition="author_case_organ_mean" if a.dataset=="synapse" else "author_global_resized_confusion_dice",selection_uses_test_vol=(a.dataset=="synapse" and (a.selection_metric if a.mode=="train" else a.checkpoint_selection_metric)=="dice"))
     if a.mode=="train":
         cfg["validation_interval_epochs"]=1
         cfg["validation_split"]="test_vol" if a.dataset=="synapse" else "val"

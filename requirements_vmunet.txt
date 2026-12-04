@@ -1,8 +1,7 @@
 # Original core versions plus conservative Python3.8-compatible dependency constraints.
-# Torch trio installed from the CUDA11.7 index by install_vmunet.sh; pins protect against resolver upgrades.
+# Torch and torchvision installed from the CUDA11.7 index by install_vmunet.sh; pins protect against resolver upgrades.
 torch==1.13.0+cu117
 torchvision==0.14.0+cu117
-torchaudio==0.13.0
 timm==0.4.12
 triton==2.0.0
 numpy==1.23.5

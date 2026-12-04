@@ -65,8 +65,8 @@ fi
 vmunet_activate_conda
 python -c 'import sys; assert sys.version_info[:2]==(3,8), "Python 3.8 required for cp38 wheels"'
 python -m pip install 'pip<25.1' 'setuptools<70' wheel
-# Explicit CUDA 11.7 build rather than accepting any torch==1.13.0 variant.
-python -m pip install --index-url https://download.pytorch.org/whl/cu117 --extra-index-url https://pypi.org/simple 'torch==1.13.0+cu117' 'torchvision==0.14.0+cu117' 'torchaudio==0.13.0'
+# Explicit CUDA 11.7 build; omit unused torchaudio (observed native exit crash with Mamba).
+python -m pip install --index-url https://download.pytorch.org/whl/cu117 --extra-index-url https://pypi.org/simple 'torch==1.13.0+cu117' 'torchvision==0.14.0+cu117'
 python -c 'import torch; assert torch.__version__=="1.13.0+cu117"; assert torch.version.cuda=="11.7"; assert not torch._C._GLIBCXX_USE_CXX11_ABI'
 # Install and constrain transitive dependencies before installing the binary wheels.
 python -m pip install -r "$PROJECT_DIR/requirements_vmunet.txt"

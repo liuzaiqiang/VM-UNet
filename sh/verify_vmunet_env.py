@@ -24,7 +24,7 @@ def main():
     assert sys.version_info[:2]==(3,8)
     assert torch.__version__=="1.13.0+cu117" and torch.version.cuda=="11.7"
     assert not torch._C._GLIBCXX_USE_CXX11_ABI
-    for package in ("torch","torchvision","torchaudio","numpy","scipy","timm","triton","transformers","causal-conv1d","mamba-ssm","MedPy","SimpleITK"):
+    for package in ("torch","torchvision","numpy","scipy","timm","triton","transformers","causal-conv1d","mamba-ssm","MedPy","SimpleITK"):
         print(package,version(package))
     mask=np.zeros((8,8),dtype=np.uint8); mask[2:5,2:5]=1
     assert metric.binary.dc(mask,mask)==1 and metric.binary.hd95(mask,mask)==0
