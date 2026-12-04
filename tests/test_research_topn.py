@@ -1,5 +1,5 @@
 import unittest
-from research_topn import admits, insert, better, selection_value, selection_split, validate_topn
+from research_topn import admits, insert, better, selection_value, selection_split, validate_topn, topn_checkpoint_name
 
 class TopN(unittest.TestCase):
     def test_threshold(self):
@@ -49,8 +49,10 @@ class TopN(unittest.TestCase):
             self.assertEqual(selection_value(ds,"loss",.1,val),.2)
             self.assertEqual(selection_value(ds,"dice",.1,val),.9)
         self.assertEqual(selection_split("synapse","dice"),"test_vol")
-
-
-
-
-
+    def test_checkpoint_filename(self):
+        self.assertEqual(topn_checkpoint_name(210, .8423, 18.45), "epoch_210_dice_84.23_hd95_18.45.pth")
+        self.assertEqual(topn_checkpoint_name(1, .8, 0.0), "epoch_001_dice_80.00_hd95_0.00.pth")
+        self.assertEqual(topn_checkpoint_name(300, .84326, 18.456), "epoch_300_dice_84.33_hd95_18.46.pth")
+        for epoch, dice, hd95 in ((0,.8,1), (1,80,1), (1,.8,None), (1,.8,float("nan")), (1,.8,-1)):
+            with self.assertRaises(ValueError):
+                topn_checkpoint_name(epoch, dice, hd95)

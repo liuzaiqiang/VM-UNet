@@ -35,3 +35,5 @@ ISIC 数据必须先从作者 README 下载约7:3预划分包：https://github.c
 
 ### 文件夹复制/WinSCP/压缩包部署
 安装、训练、验证及测试完全不读取 .git、不调用 Git、不记录 Git commit，也不会因缺少 .git 输出警告。原作者列出的 torchaudio 不用于本项目，因已复现与 Mamba 同进程退出冲突，从新版安装和验收中去除；已经安装的 vmunet 环境无需重建，验收使用新版 sh/verify_vmunet_env.py，正常退出码必须为0。
+
+Synapse TopN 权重统一命名为 epoch_210_dice_84.23_hd95_18.45.pth（示例）：Epoch 至少三位，Dice 百分数和 HD95 均保留两位小数。Loss/Dice 排名模式共用此格式；真实未舍入指标、排名依据和训练 Loss 仍记录于 synapse_topn.json 与 synapse_topn_history.csv，不以文件名舍入值排序。best.pth 和 last.pth 命名不变。

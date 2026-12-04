@@ -26,7 +26,7 @@ matplotlib.use("Agg")
 from matplotlib import colors
 from matplotlib import pyplot as plt
 from research_paths import PROJECT_ROOT, DATA_ROOT, PRETRAINED_WEIGHT
-from research_topn import admits, insert, better, validate_topn, selection_split, selection_value
+from research_topn import admits, insert, better, validate_topn, selection_split, selection_value, topn_checkpoint_name
 from research_isic import AUTHOR_PROTOCOL, author_isic_root, load_author_pairs, pair_digest, assert_disjoint
 from datasets.dataset import Synapse_dataset, RandomGenerator
 from models.vmunet.vmunet import VMUNet
@@ -490,7 +490,7 @@ def main():
             log.info("SYNAPSE_TOPN_FULL_RESULT epoch=%d seconds=%.4f rank_dice=%.6f metrics=%s",epoch,full["seconds"],val["dice"],full)
             if full["hd95"] is None:
                 raise RuntimeError("Missing full Synapse HD95 for candidate")
-            name=f"epoch_{epoch:03d}_rank{mode}_{select if mode=='loss' else select*100:.8f}_dice_{full['dice']*100:.4f}_h95_{full['hd95']:.4f}.pth"
+            name=topn_checkpoint_name(epoch,full["dice"],full["hd95"])
             save_state(run/name,model.state_dict())
             entry={"epoch":epoch,"selection_metric":mode,"selection_value":select,"selection_split":split,"train_loss":loss,"dice":full["dice"],"hd95":full["hd95"],"iou":full["iou"],"assd_grid":full["assd_grid"],"checkpoint":name,"evaluation_split":"test_vol"}
             board,removed=insert(board,entry,a.top_n,mode)

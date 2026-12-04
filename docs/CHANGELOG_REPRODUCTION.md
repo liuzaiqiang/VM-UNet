@@ -27,3 +27,6 @@ ISIC17/18 新旧入口默认使用作者预划分目录，train/val 两集合，
 
 ## Synapse 每轮 Dice-only 评价与耗时记录
 参照 EMCAD 的两阶段评价：每个 epoch 在完整12病例上无条件计算 Dice，不计算 HD95/IoU/ASSD；仅 TopN 入榜候选额外执行完整评价，继续保存原有完整指标和榜单信息。两阶段分别输出开始/结束日志和 synapse_evaluation_timing.csv；常规 validation_history.csv 保留字段，未计算指标为空。候选第二次推理避免缓存全部体积；独立测试、ISIC、原模型及训练超参数均保持不变。GPU 和真实数据耗时仍需实测。
+
+## TopN 权重文件名统一
+Loss/Dice 两种排名均采用 epoch_XXX_dice_XX.XX_hd95_XX.XX.pth，使用实际完整评价结果，保留两位小数；排名和淘汰仍按原始精度，不改入榜条件、评价时机或其他训练逻辑。新增文件名回归测试。

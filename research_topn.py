@@ -82,3 +82,10 @@ def selection_value(dataset, metric, train_loss, val):
         raise ValueError(f"Invalid {metric} selection value: {value}")
     return value
 
+def topn_checkpoint_name(epoch, dice, hd95):
+    """TopN filenames contain actual Dice (%) and HD95, independent of ranking mode."""
+    if isinstance(epoch, bool) or not isinstance(epoch, int) or epoch < 1:
+        raise ValueError("Invalid checkpoint epoch")
+    if not valid_value(dice, "dice") or hd95 is None or not math.isfinite(hd95) or hd95 < 0:
+        raise ValueError("Invalid checkpoint Dice or HD95")
+    return f"epoch_{epoch:03d}_dice_{dice*100:.2f}_hd95_{hd95:.2f}.pth"
