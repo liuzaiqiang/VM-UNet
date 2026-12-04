@@ -39,7 +39,7 @@ stamp="$(date +%Y%m%d_%H%M%S)_$$"
 log="logs/${MODE}_${DATASET}_seed${SEED:-42}_${stamp}.log"
 echo "[START] python -u research_run.py ${args[*]} $*; log=$log GPU=$CUDA_VISIBLE_DEVICES"
 if [[ "${FOREGROUND:-0}" == 1 ]]; then
-  echo "$" >"${log%.log}.pid"
+  echo "$$" >"${log%.log}.pid"
   exec python -u research_run.py "${args[@]}" "$@" >>"$log" 2>&1
 fi
 nohup python -u research_run.py "${args[@]}" "$@" >"$log" 2>&1 </dev/null &
