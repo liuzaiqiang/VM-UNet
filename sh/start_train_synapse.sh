@@ -6,7 +6,7 @@
 # 不影响 best.pth 或 TopN；队列中每个 seed 独立执行本规则。可用外部 SAVE_LAST=0/1 覆盖。
 export SAVE_LAST="${SAVE_LAST:-1}"
 # loss：训练集平均 Loss 最小；dice：12病例 test_vol Dice 最大（并非独立验证集）。
-# 同一参数同时控制 best.pth 与 TopN 排名；默认 loss 保留作者 Best 的选择依据。
+# 同一参数同时控制 best.pth 与 TopN 排名；默认 dice。
 export SELECTION_METRIC="${SELECTION_METRIC:-dice}"
 # 固定每个 Epoch 在12病例 test_vol 上只计算 Dice 并记录耗时；仅 TopN 入榜候选补算完整指标。
 # 0/1 控制是否启用 TopN；榜单数量默认5。Best 不受榜单门槛影响。
@@ -16,7 +16,9 @@ export TOP_N="${TOP_N:-5}"
 # Dice 模式可设 TOP_N_THRESHOLD=80（百分数，最低 Dice）；未设默认80。
 # Loss 模式可设 TOP_N_LOSS_THRESHOLD=0.3（原始 Loss，最高允许值）；未设无门槛。
 # 两类阈值不可混用。需要时在启动命令前设置，或取消下方相应注释。
-export TOP_N_THRESHOLD=80
+if [[ "$SELECTION_METRIC" == dice ]]; then
+    export TOP_N_THRESHOLD="${TOP_N_THRESHOLD:-80}"
+fi
 # export TOP_N_LOSS_THRESHOLD=0.3
 
 

@@ -56,11 +56,9 @@ mkdir -p logs
 stamp="$(date +%Y%m%d_%H%M%S)_$$"
 log="logs/${MODE}_${DATASET}_seed${SEED:-42}_${stamp}.log"
 echo "[START] python -u research_run.py ${args[*]} $*; log=$log GPU=$CUDA_VISIBLE_DEVICES"
+# The supervisor records the real Python PID and exit status even for native crashes.
 if [[ "${FOREGROUND:-0}" == 1 ]]; then
-  echo "$$" >"${log%.log}.pid"
-  exec python -u research_run.py "${args[@]}" "$@" >>"$log" 2>&1
+  exec bash sh/_run_logged.sh "$log" python -u -X faulthandler research_run.py "${args[@]}" "$@"
 fi
-nohup python -u research_run.py "${args[@]}" "$@" >"$log" 2>&1 </dev/null &
-pid=$!
-echo "$pid" >"${log%.log}.pid"
-echo "PID=$pid; LOG=$log"
+nohup bash sh/_run_logged.sh "$log" python -u -X faulthandler research_run.py "${args[@]}" "$@" </dev/null >/dev/null 2>&1 &
+echo "SUPERVISOR_PID=$!; LOG=$log; PYTHON_PID_FILE=${log%.log}.pid; EXIT_FILE=${log%.log}.exit"

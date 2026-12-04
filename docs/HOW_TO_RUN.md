@@ -37,3 +37,6 @@ ISIC 数据必须先从作者 README 下载约7:3预划分包：https://github.c
 安装、训练、验证及测试完全不读取 .git、不调用 Git、不记录 Git commit，也不会因缺少 .git 输出警告。原作者列出的 torchaudio 不用于本项目，因已复现与 Mamba 同进程退出冲突，从新版安装和验收中去除；已经安装的 vmunet 环境无需重建，验收使用新版 sh/verify_vmunet_env.py，正常退出码必须为0。
 
 Synapse TopN 权重统一命名为 epoch_210_dice_84.23_hd95_18.45.pth（示例）：Epoch 至少三位，Dice 百分数和 HD95 均保留两位小数。Loss/Dice 排名模式共用此格式；真实未舍入指标、排名依据和训练 Loss 仍记录于 synapse_topn.json 与 synapse_topn_history.csv，不以文件名舍入值排序。best.pth 和 last.pth 命名不变。
+
+### 训练突然中断诊断
+训练日志的 TRAIN_BATCH_START/DONE 与 SYNAPSE_CASE_START/DONE 可定位阶段；resources 包含 Linux 进程 RSS 和 PyTorch allocated/reserved/peak_reserved（不是整个显卡或服务器的总资源）。BATCH_LOG_INTERVAL=1 默认逐 batch 记录，设20减少输出。每个启动日志旁的 .pid 为实际 Python PID，.supervisor.pid 为监控进程，.exit 为已退出的状态码（137 可能 SIGKILL、139 可能 SIGSEGV、134 可能 SIGABRT；不能仅凭状态码判断 OOM）。队列仍按顺序等待；默认失败即停。若监控进程本身也被强杀，.exit 可能缺失。检查 journalctl -k、nvidia-smi 和实际进程状态，勿自动重启掩盖故障。

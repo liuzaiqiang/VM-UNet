@@ -30,3 +30,6 @@ ISIC17/18 新旧入口默认使用作者预划分目录，train/val 两集合，
 
 ## TopN 权重文件名统一
 Loss/Dice 两种排名均采用 epoch_XXX_dice_XX.XX_hd95_XX.XX.pth，使用实际完整评价结果，保留两位小数；排名和淘汰仍按原始精度，不改入榜条件、评价时机或其他训练逻辑。新增文件名回归测试。
+
+## 运行中断诊断与评价内存加固
+后台和队列均由轻量 Bash 监督进程等待真实 Python 子进程，并在训练日志与 .exit 文件记录退出状态；.pid 仍为 Python PID，另有 .supervisor.pid。启用 faulthandler；逐 batch 开始/结束日志记录 RSS、allocated/reserved，BATCH_LOG_INTERVAL 默认1，可设20降低日志密度。Synapse 逐切片累计三维混淆矩阵，保留作者 Dice 空掩膜口径；完整评价距离计算使用联合前景 ROI，保持原网格距离和空掩膜定义。记录病例级进度，释放不再需要的 batch/volume 引用。修正 Synapse Dice 阈值无条件覆盖外部值及 Loss 模式冲突。未改变模型、优化器、数据划分、TopN 排名、文件名与评价时机。真实 GPU 崩溃原因仍需服务器退出码及内核日志确认。

@@ -8,6 +8,7 @@ import hashlib
 import json
 import logging
 import os
+import faulthandler
 import platform
 import time
 from datetime import datetime
@@ -26,6 +27,7 @@ matplotlib.use("Agg")
 from matplotlib import colors
 from matplotlib import pyplot as plt
 from research_paths import PROJECT_ROOT, DATA_ROOT, PRETRAINED_WEIGHT
+from research_synapse_metrics import case_counts, author_case_dice, crop_pair
 from research_topn import admits, insert, better, validate_topn, selection_split, selection_value, topn_checkpoint_name
 from research_isic import AUTHOR_PROTOCOL, author_isic_root, load_author_pairs, pair_digest, assert_disjoint
 from datasets.dataset import Synapse_dataset, RandomGenerator
@@ -35,6 +37,23 @@ import utils
 CLASSES = ["aorta", "gallbladder", "left kidney", "right kidney", "liver", "pancreas", "spleen", "stomach"]
 # 与 EMCAD 传给 overlay_masks 的有序 CSS4 颜色集合一致；实际库内部映射仍需实机比对。
 COLOR_NAMES = sorted(["red", "darkorange", "yellow", "forestgreen", "blue", "purple", "magenta", "cyan"])
+
+def resource_snapshot():
+    """Diagnostic only: Linux RSS and PyTorch allocator values, no CUDA synchronization."""
+    stats={}
+    try:
+        with open("/proc/self/status", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith(("VmRSS:", "VmHWM:")):
+                    k,v=line.split(":",1)
+                    stats[k+"_mib"]=round(int(v.split()[0])/1024,1)
+    except (OSError, ValueError, IndexError):
+        pass
+    if torch.cuda.is_available():
+        stats.update(cuda_allocated_mib=round(torch.cuda.memory_allocated()/1024**2,1),
+                     cuda_reserved_mib=round(torch.cuda.memory_reserved()/1024**2,1),
+                     cuda_peak_reserved_mib=round(torch.cuda.max_memory_reserved()/1024**2,1))
+    return stats
 
 def sha(path):
     h = hashlib.sha256()
@@ -293,22 +312,33 @@ def evaluate(model,loader,a,criterion,full=False,output=None):
             im=item["image"][0].numpy()
             gt=item["label"][0].numpy()
             name=item["case_name"][0]
-            if im.ndim!=3 or im.shape!=gt.shape or not np.isin(gt,np.arange(9)).all():
+            if im.ndim!=3 or im.shape!=gt.shape:
                 raise ValueError(f"Invalid volume: {name}")
+            evlog=logging.getLogger("vmunet")
+            case_start=time.perf_counter()
+            evlog.info("SYNAPSE_CASE_START index=%d name=%s full=%s shape=%s resources=%s",i+1,name,full,im.shape,resource_snapshot())
             pred=volume_prediction(model,im,a.img_size)
+            matrix=case_counts(pred,gt)
             case=[]
             for c,label in enumerate(CLASSES,1):
-                pp,gg=pred==c,gt==c
-                d=author_dice(pp,gg)
-                h=utils.calculate_metric_percase(pp.copy(),gg.copy())[1] if full else None
+                d=author_case_dice(matrix,c)
                 case.append(d)
-                iou=assd=None
+                h=iou=assd=None
                 if full:
+                    pcount=int(matrix[c,:].sum())
+                    gcount=int(matrix[:,c].sum())
+                    tp=int(matrix[c,c])
+                    union=pcount+gcount-tp
+                    iou=float(tp/union) if union else None
+                    # Same author empty-mask convention; the joint ROI preserves grid distances.
+                    h=0.0
+                    if pcount and gcount:
+                        evlog.info("SYNAPSE_DISTANCE_START case=%s organ=%s",name,label)
+                        pp,gg=crop_pair(pred==c,gt==c)
+                        h=float(metric.binary.hd95(pp,gg))
+                        assd=float(metric.binary.assd(pp,gg))
+                        del pp,gg
                     hd.append(h)
-                    both=pp.any() and gg.any()
-                    union=(pp|gg).sum()
-                    iou=float((pp&gg).sum()/union) if union else None
-                    assd=float(metric.binary.assd(pp,gg)) if both else None
                     if iou is not None: ious.append(iou)
                     if assd is not None: assds.append(assd)
                 if output:
@@ -316,6 +346,8 @@ def evaluate(model,loader,a,criterion,full=False,output=None):
             scores.extend(case)
             if output:
                 export(output/"predictions",name,im,gt,pred,a)
+            del im,gt,pred,item,matrix
+            evlog.info("SYNAPSE_CASE_DONE index=%d name=%s dice=%.6f seconds=%.3f resources=%s",i+1,name,float(np.mean(case)),time.perf_counter()-case_start,resource_snapshot())
         else:
             x,y,im,gt,n=item
             prob=model(x.cuda())
@@ -427,14 +459,23 @@ def main():
     scaler=torch.cuda.amp.GradScaler(enabled=bool(a.amp))
     train_loader=loader(tr,a.batch_size,True)
     best=None; board=[]
+    batch_log_interval=int(os.environ.get("BATCH_LOG_INTERVAL","1"))
+    if batch_log_interval<1:
+        raise ValueError("BATCH_LOG_INTERVAL must be >= 1")
+    log.info("TRAIN_DIAGNOSTICS pid=%d batch_log_interval=%d resources=%s",os.getpid(),batch_log_interval,resource_snapshot())
     for epoch in range(1,(1 if a.smoke else a.epochs)+1):
         model.train()
         torch.cuda.reset_peak_memory_stats()
         start=time.perf_counter(); losses=[]
         lr=optimizer.param_groups[0]["lr"]
+        log.info("TRAIN_EPOCH_START epoch=%d batches=%d resources=%s",epoch,len(train_loader),resource_snapshot())
         for i,item in enumerate(train_loader):
             if a.smoke and i>=a.max_train_batches:
                 break
+            batch_start=time.perf_counter()
+            trace_batch=i%batch_log_interval==0
+            if trace_batch:
+                log.info("TRAIN_BATCH_START epoch=%d iter=%d resources=%s",epoch,i,resource_snapshot())
             x,y=(item["image"],item["label"]) if a.dataset=="synapse" else item
             x,y=x.cuda().float(),y.cuda().float()
             if a.dataset=="synapse" and not ((y>=0)&(y<=8)&(y==y.round())).all():
@@ -458,9 +499,12 @@ def main():
                 if torch.equal(before,p.detach()):
                     raise RuntimeError(f"Smoke parameter failed to update: {key}")
                 log.info("SMOKE gradient and parameter update verified for %s",key)
-            losses.append(loss.item())
-            if i%20==0:
-                log.info("epoch=%d iter=%d loss=%.6f lr=%g",epoch,i,loss.item(),lr)
+            batch_loss=loss.item()
+            losses.append(batch_loss)
+            if trace_batch:
+                log.info("TRAIN_BATCH_DONE epoch=%d iter=%d loss=%.6f lr=%g seconds=%.3f resources=%s",epoch,i,batch_loss,lr,time.perf_counter()-batch_start,resource_snapshot())
+            # Do not retain the last batch's input/output/graph across evaluation.
+            del x,y,out,loss,item
         if not losses:
             raise RuntimeError("No training batches")
         scheduler.step()
@@ -529,4 +573,9 @@ def main():
     log.info("FINAL %s",evaluate(model,tl,a,criterion,True,run))
 
 if __name__=="__main__":
-    main()
+    faulthandler.enable()
+    try:
+        main()
+    except Exception:
+        logging.getLogger("vmunet").exception("RUN_FAILED")
+        raise
