@@ -6,7 +6,6 @@ from importlib.metadata import version
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import torch
 import torchvision
-import torchaudio
 import numpy as np
 import scipy
 import causal_conv1d

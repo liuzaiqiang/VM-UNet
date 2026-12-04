@@ -4,6 +4,12 @@ set -euo pipefail
 MODE="$1"; DATASET="$2"; shift 2
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
+
+# SAVE_LAST 仅控制最后一轮权重：0 不保存；1 正常结束训练后仅保存一次。
+# 不会逐轮写入或覆盖 last.pth；必须在重新加载 best.pth 之前保存。
+SAVE_LAST="${SAVE_LAST:-1}"
+
+
 # 物理 GPU 编号由外部指定，Python 不再覆盖。
 export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-${CUDA_DEVICE:-0}}"
 # 默认作者实验随机种子，允许队列覆盖；同一 seed 可重复。
@@ -15,15 +21,14 @@ SELECTION_METRIC="${SELECTION_METRIC:-dice}"
 # 安装、训练、测试共享配置，自动定位 Base；自定义值在 sh/env_config.sh。
 source sh/env_config.sh
 source sh/_conda_env.sh
+
 case "$SKIP_CONDA" in
   0) vmunet_resolve_conda; vmunet_activate_conda ;;
   1) echo "[CONDA] Explicit SKIP_CONDA=1; using current Python: $(command -v python)" ;;
   *) vmunet_die "SKIP_CONDA must be 0 or 1"; exit 2 ;;
 esac
 
-# SAVE_LAST 仅控制最后一轮权重：0 不保存；1 正常结束训练后仅保存一次。
-# 不会逐轮写入或覆盖 last.pth；必须在重新加载 best.pth 之前保存。
-SAVE_LAST="${SAVE_LAST:-1}"
+
 
 case "$SAVE_LAST" in
   0|1) ;;
@@ -36,8 +41,11 @@ case "$SELECTION_METRIC" in
   loss|dice) ;;
   *) echo "[ERROR] SELECTION_METRIC must be loss or dice: $SELECTION_METRIC" >&2; exit 2 ;;
 esac
+
 # 训练轮数、batch、学习率均可覆盖，不强制和 EMCAD 相同。
 args=("$MODE" "$DATASET" --seed "${SEED:-42}" --batch-size "${BATCH_SIZE:-32}" --epochs "${MAX_EPOCHS:-300}" --lr "${BASE_LR:-0.001}" --eta-min "${ETA_MIN:-0.00001}" --weight-decay "${WEIGHT_DECAY:-0.01}" --drop-path "${DROP_PATH:-0.2}" --num-workers "${NUM_WORKERS:-0}" --amp "${USE_AMP:-0}" --save-last "$SAVE_LAST" --selection-metric "$SELECTION_METRIC" --top-n-enabled "${TOP_N_ENABLED:-0}" --top-n "${TOP_N:-5}" --smoke "${SMOKE_TEST:-0}" --max-train-batches "${MAX_TRAIN_BATCHES:-2}" --max-eval-cases "${MAX_EVAL_CASES:-1}" --save-png "${SAVE_PNG:-1}" --save-probability "${SAVE_PROBABILITY:-0}" --pretrain "${USE_PRETRAIN:-1}")
+
+
 
 # 默认路径由 Python 解析上四级；显式环境变量仅在用户设置后覆盖。
 for pair in TOP_N_THRESHOLD:top-n-threshold TOP_N_LOSS_THRESHOLD:top-n-loss-threshold IMG_SIZE:img-size T_MAX:t-max DATA_ROOT:data-root PRETRAINED_WEIGHT:pretrained-weight OUTPUT_ROOT:output-root CHECKPOINT:checkpoint ISIC_ROOT:isic-root ROOT_PATH:root-path VOLUME_PATH:volume-path LIST_DIR:list-dir; do
