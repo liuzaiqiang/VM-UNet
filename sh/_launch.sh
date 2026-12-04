@@ -43,7 +43,7 @@ case "$SELECTION_METRIC" in
 esac
 
 # 训练轮数、batch、学习率均可覆盖，不强制和 EMCAD 相同。
-args=("$MODE" "$DATASET" --seed "${SEED:-42}" --batch-size "${BATCH_SIZE:-32}" --epochs "${MAX_EPOCHS:-300}" --lr "${BASE_LR:-0.001}" --eta-min "${ETA_MIN:-0.00001}" --weight-decay "${WEIGHT_DECAY:-0.01}" --drop-path "${DROP_PATH:-0.2}" --num-workers "${NUM_WORKERS:-0}" --amp "${USE_AMP:-0}" --save-last "$SAVE_LAST" --selection-metric "$SELECTION_METRIC" --top-n-enabled "${TOP_N_ENABLED:-0}" --top-n "${TOP_N:-5}" --smoke "${SMOKE_TEST:-0}" --max-train-batches "${MAX_TRAIN_BATCHES:-2}" --max-eval-cases "${MAX_EVAL_CASES:-1}" --save-png "${SAVE_PNG:-1}" --save-probability "${SAVE_PROBABILITY:-0}" --pretrain "${USE_PRETRAIN:-1}")
+args=("$MODE" "$DATASET" --seed "${SEED:-42}" --batch-size "${BATCH_SIZE:-16}" --epochs "${MAX_EPOCHS:-300}" --lr "${BASE_LR:-0.001}" --eta-min "${ETA_MIN:-0.00001}" --weight-decay "${WEIGHT_DECAY:-0.01}" --drop-path "${DROP_PATH:-0.2}" --num-workers "${NUM_WORKERS:-0}" --amp "${USE_AMP:-0}" --save-last "$SAVE_LAST" --selection-metric "$SELECTION_METRIC" --top-n-enabled "${TOP_N_ENABLED:-0}" --top-n "${TOP_N:-5}" --smoke "${SMOKE_TEST:-0}" --max-train-batches "${MAX_TRAIN_BATCHES:-2}" --max-eval-cases "${MAX_EVAL_CASES:-1}" --save-png "${SAVE_PNG:-1}" --save-probability "${SAVE_PROBABILITY:-0}" --pretrain "${USE_PRETRAIN:-1}")
 
 
 
