@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# 共用启动入口：默认 nohup，队列使用 FOREGROUND=1 以等待真实训练退出。
+set -euo pipefail
+MODE="$1"; DATASET="$2"; shift 2
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+# Conda 两项可按服务器环境覆盖；不修改其他模型的环境。
+CONDA_BASE="${CONDA_BASE-/home/mlf/anaconda3}"
+CONDA_ENV_PREFIX="${CONDA_ENV_PREFIX-/home/mlf/anaconda3/envs/vmunet}"
+if [[ -n "$CONDA_BASE" ]]; then
+  source "$CONDA_BASE/etc/profile.d/conda.sh"
+  conda activate "$CONDA_ENV_PREFIX"
+fi
+# 物理 GPU 编号由外部指定，Python 不再覆盖。
+export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-${CUDA_DEVICE:-0}}"
+# 默认作者实验随机种子，允许队列覆盖；同一 seed 可重复。
+export PYTHONHASHSEED="${SEED:-42}"
+# 训练轮数、batch、学习率均可覆盖，不强制和 EMCAD 相同。
+args=("$MODE" "$DATASET" --seed "${SEED:-42}" --batch-size "${BATCH_SIZE:-32}" --epochs "${MAX_EPOCHS:-300}" --lr "${BASE_LR:-0.001}" --eta-min "${ETA_MIN:-0.00001}" --weight-decay "${WEIGHT_DECAY:-0.01}" --drop-path "${DROP_PATH:-0.2}" --num-workers "${NUM_WORKERS:-0}" --amp "${USE_AMP:-0}" --save-last "${SAVE_LAST:-1}" --top-n-enabled "${TOP_N_ENABLED:-0}" --top-n "${TOP_N:-5}" --top-n-threshold "${TOP_N_THRESHOLD:-80}" --smoke "${SMOKE_TEST:-0}" --max-train-batches "${MAX_TRAIN_BATCHES:-2}" --max-eval-cases "${MAX_EVAL_CASES:-1}" --save-png "${SAVE_PNG:-1}" --save-probability "${SAVE_PROBABILITY:-0}" --pretrain "${USE_PRETRAIN:-1}")
+# 默认路径由 Python 解析上四级；显式环境变量仅在用户设置后覆盖。
+for pair in IMG_SIZE:img-size T_MAX:t-max DATA_ROOT:data-root PRETRAINED_WEIGHT:pretrained-weight OUTPUT_ROOT:output-root CHECKPOINT:checkpoint ISIC_ROOT:isic-root ROOT_PATH:root-path VOLUME_PATH:volume-path LIST_DIR:list-dir; do
+  key="${pair%%:*}"; flag="${pair#*:}"
+  if [[ -n "${!key:-}" ]]; then args+=("--$flag" "${!key}"); fi
+done
+mkdir -p logs
+stamp="$(date +%Y%m%d_%H%M%S)_$$"
+log="logs/${MODE}_${DATASET}_seed${SEED:-42}_${stamp}.log"
+echo "[START] python -u research_run.py ${args[*]} $*; log=$log GPU=$CUDA_VISIBLE_DEVICES"
+if [[ "${FOREGROUND:-0}" == 1 ]]; then
+  exec python -u research_run.py "${args[@]}" "$@" >>"$log" 2>&1
+fi
+nohup python -u research_run.py "${args[@]}" "$@" >"$log" 2>&1 </dev/null &
+pid=$!
+echo "$pid" >"${log%.log}.pid"
+echo "PID=$pid; LOG=$log"

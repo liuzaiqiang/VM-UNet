@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# isic17 test：所有公共参数在 _launch.sh 中集中解释；可用环境变量或 CLI 覆盖。
+# SEED=42 BATCH_SIZE=32 MAX_EPOCHS=300 BASE_LR=0.001 为作者代码默认。
+# IMG_SIZE/T_MAX 不设置时按数据集采用作者代码值；Synapse 224/100，ISIC 256/50。
+# SAVE_LAST=0 不写 last.pth；1 写最后一轮权重。TOP_N_ENABLED 只适用于 Synapse。
+# CHECKPOINT 为测试权重绝对路径；必须同时保留同目录 config.json。
+# CONDA_BASE / CONDA_ENV_PREFIX 可针对每台服务器覆盖。
+set -euo pipefail
+exec bash "$(dirname "${BASH_SOURCE[0]}")/_launch.sh" test isic17 "$@"

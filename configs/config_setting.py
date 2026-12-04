@@ -6,6 +6,7 @@ from torchvision import transforms
 from utils import *
 
 from datetime import datetime
+from research_paths import DATA_ROOT, PRETRAINED_WEIGHT
 
 # [中文学习注释] 类 setting_config：封装一个模块或配置；先读初始化再读 forward/调用方法。 
 class setting_config:
@@ -21,17 +22,17 @@ class setting_config:
         'depths': [2,2,2,2],
         'depths_decoder': [2,2,2,1],
         'drop_path_rate': 0.2,
-        'load_ckpt_path': './pre_trained_weights/vmamba_small_e238_ema.pth',
+        'load_ckpt_path': str(PRETRAINED_WEIGHT),
     }
 
     # [中文学习注释] 实验配置：必须对照当前选中的数据集与分支判断是否生效。
     datasets = 'isic18' 
     if datasets == 'isic18':
         # [中文学习注释] 实验配置：必须对照当前选中的数据集与分支判断是否生效。
-        data_path = './data/isic2018/'
+        data_path = str(DATA_ROOT / 'isic/target/ISIC2018') + '/'
     elif datasets == 'isic17':
         # [中文学习注释] 实验配置：必须对照当前选中的数据集与分支判断是否生效。
-        data_path = './data/isic2017/'
+        data_path = str(DATA_ROOT / 'isic/target/ISIC2017') + '/'
     else:
         raise Exception('datasets in not right!')
 

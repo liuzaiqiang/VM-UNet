@@ -109,7 +109,8 @@ class Synapse_dataset(Dataset):
     def __init__(self, base_dir, list_dir, split, transform=None):
         self.transform = transform  # using transform in torch!
         self.split = split
-        self.sample_list = open(os.path.join(list_dir, self.split+'.txt')).readlines()
+        with open(os.path.join(list_dir, self.split+'.txt'), encoding="utf-8") as stream:
+            self.sample_list = stream.readlines()
         self.data_dir = base_dir
 
     # [中文学习注释] 函数 __len__：返回数据集大小；DataLoader 决定每个 epoch 的迭代次数。 
@@ -123,13 +124,13 @@ class Synapse_dataset(Dataset):
             slice_name = self.sample_list[idx].strip('\n')
             # [中文学习注释] 实验配置：必须对照当前选中的数据集与分支判断是否生效。
             data_path = os.path.join(self.data_dir, slice_name+'.npz')
-            data = np.load(data_path)
-            image, label = data['image'], data['label']
+            with np.load(data_path) as data:
+                image, label = data["image"], data["label"]
         else:
             vol_name = self.sample_list[idx].strip('\n')
             filepath = self.data_dir + "/{}.npy.h5".format(vol_name)
-            data = h5py.File(filepath)
-            image, label = data['image'][:], data['label'][:]
+            with h5py.File(filepath, "r") as data:
+                image, label = data["image"][:], data["label"][:]
 
         sample = {'image': image, 'label': label}
         if self.transform:

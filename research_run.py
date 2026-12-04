@@ -1,0 +1,430 @@
+"""VM-UNet 科研入口。网络、作者损失、优化器及学习率调度器沿用原实现。
+Synapse 使用 18/12 病例；TopN 是共享测试集合上的监控，不是独立无偏测试。
+ISIC 默认读取 EMCAD 已准备的 train/val/test；不同于论文 7:3 划分。
+"""
+import argparse
+import csv
+import hashlib
+import json
+import logging
+import os
+import platform
+import subprocess
+import time
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+import torch
+import torch.nn.functional as F
+from torch.utils.data import Dataset, DataLoader
+from torchvision import transforms
+from scipy.ndimage import zoom
+from medpy import metric
+import matplotlib
+matplotlib.use("Agg")
+from matplotlib import colors
+from research_paths import PROJECT_ROOT, DATA_ROOT, PRETRAINED_WEIGHT
+from research_topn import admits, insert
+from datasets.dataset import Synapse_dataset, RandomGenerator
+from models.vmunet.vmunet import VMUNet
+import utils
+
+CLASSES = ["aorta", "gallbladder", "left kidney", "right kidney", "liver", "pancreas", "spleen", "stomach"]
+# 与 EMCAD 传给 overlay_masks 的有序 CSS4 颜色集合一致；实际库内部映射仍需实机比对。
+COLOR_NAMES = sorted(["red", "darkorange", "yellow", "forestgreen", "blue", "purple", "magenta", "cyan"])
+
+def sha(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1024*1024), b""):
+            h.update(b)
+    return h.hexdigest()
+
+def atomic_json(path, data):
+    path = Path(path)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+    tmp.replace(path)
+
+def save_state(path, state):
+    path = Path(path)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    torch.save(state, tmp)
+    tmp.replace(path)
+
+def row(path, values):
+    path = Path(path)
+    exists = path.exists()
+    with path.open("a", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=list(values))
+        if not exists:
+            w.writeheader()
+        w.writerow(values)
+
+def arg_parser():
+    p = argparse.ArgumentParser()
+    p.add_argument("mode", choices=["train", "val", "test"])
+    p.add_argument("dataset", choices=["synapse", "isic17", "isic18"])
+    for name, typ, default in [
+        ("seed", int, 42), ("batch-size", int, 32), ("epochs", int, 300),
+        ("lr", float, .001), ("eta-min", float, .00001), ("weight-decay", float, .01),
+        ("img-size", int, None), ("t-max", int, None), ("drop-path", float, .2),
+        ("num-workers", int, 0), ("amp", int, 0), ("save-last", int, 1),
+        ("top-n", int, 5), ("top-n-enabled", int, 0), ("top-n-threshold", float, 80.0),
+        ("smoke", int, 0), ("max-train-batches", int, 2), ("max-eval-cases", int, 1),
+        ("save-png", int, 1), ("save-probability", int, 0), ("pretrain", int, 1),
+        ("data-root", Path, DATA_ROOT), ("pretrained-weight", Path, PRETRAINED_WEIGHT),
+        ("output-root", Path, PROJECT_ROOT/"model_pth"), ("checkpoint", Path, None),
+        ("isic-root", Path, None), ("root-path", Path, None), ("volume-path", Path, None),
+        ("list-dir", Path, None), ("run-dir", Path, None)]:
+        p.add_argument("--"+name, type=typ, default=default)
+    return p
+
+def resolve(a):
+    syn = a.dataset == "synapse"
+    if a.mode != "train":
+        if not a.checkpoint or not a.checkpoint.is_file():
+            raise FileNotFoundError("A valid --checkpoint is mandatory")
+        a.checkpoint = a.checkpoint.resolve()
+        # 权重旁必须有配置；不猜测历史权重的结构或输入分辨率。
+        conf = a.checkpoint.parent / "config.json"
+        if not conf.is_file():
+            raise FileNotFoundError(f"Missing checkpoint training configuration: {conf}")
+        saved = json.loads(conf.read_text(encoding="utf-8"))
+        if saved["dataset"] != a.dataset:
+            raise ValueError("Checkpoint dataset mismatch")
+        for k in ("img_size", "drop_path", "seed", "batch_size", "epochs", "lr", "t_max", "eta_min", "weight_decay"):
+            setattr(a, k, saved[k])
+    a.img_size = a.img_size or (224 if syn else 256)
+    a.t_max = a.t_max or (100 if syn else 50)
+    if a.img_size < 32 or a.img_size % 32 or a.batch_size < 1 or a.epochs < 1 or a.t_max < 1 or a.num_workers < 0:
+        raise ValueError("Invalid image size (must be multiple of 32), batch, epoch, T_max or workers")
+    for k in ("amp", "save_last", "top_n_enabled", "smoke", "save_png", "save_probability", "pretrain"):
+        if getattr(a, k) not in (0, 1):
+            raise ValueError(f"{k} must be 0 or 1")
+    if a.amp and not syn:
+        raise ValueError("Author ISIC path does not use AMP; keep AMP=0")
+    if not syn and a.top_n_enabled:
+        raise ValueError("TopN is Synapse-only")
+    if a.top_n_enabled:
+        admits(0, [], a.top_n, a.top_n_threshold)
+    if not 0 <= a.drop_path < 1 or a.lr <= 0 or a.eta_min < 0 or a.weight_decay < 0:
+        raise ValueError("Invalid optimizer or drop path settings")
+    a.data_root = a.data_root.expanduser().resolve()
+    a.root_path = a.root_path or a.data_root/"Synapse/train_npz"
+    a.volume_path = a.volume_path or a.data_root/"Synapse/test_vol_h5"
+    a.list_dir = a.list_dir or a.data_root/"Synapse/lists/lists_Synapse"
+    a.isic_root = a.isic_root or a.data_root/"isic/target"/("ISIC2017" if a.dataset=="isic17" else "ISIC2018")
+    if a.mode == "train" and a.pretrain and not a.pretrained_weight.is_file():
+        raise FileNotFoundError(f"Missing VMamba-S checkpoint: {a.pretrained_weight}")
+    return a
+
+def reserve(a):
+    if a.run_dir:
+        p = a.run_dir.resolve()
+        if not p.is_dir() or any(p.iterdir()):
+            raise RuntimeError("--run-dir must exist and be empty")
+        return p
+    root = a.output_root / ("SMOKE_TEST" if a.smoke else a.dataset)
+    root = root / a.dataset if a.smoke else root
+    base = root / f"img_{a.img_size}" / f"batch_{a.batch_size}" / f"epochs_{a.epochs}" / f"lr_{a.lr}" / f"tmax_{a.t_max}" / f"dp_{a.drop_path}" / f"seed_{a.seed}" / (a.mode+"_"+datetime.now().strftime("%Y%m%d%H%M%S"))
+    i = 0
+    while True:
+        p = Path(str(base)+(f"_{i:02d}" if i else ""))
+        try:
+            p.mkdir(parents=True, exist_ok=False)
+            return p
+        except FileExistsError:
+            i += 1
+
+def synapse_data(a):
+    def names(split):
+        path = a.list_dir/(split+".txt")
+        ids = path.read_text().split()
+        if not ids or len(ids)!=len(set(ids)):
+            raise ValueError(f"Empty/duplicate IDs: {path}")
+        return ids
+    tr, te = names("train"), names("test_vol")
+    train_cases = {x.split("_slice")[0] for x in tr}
+    if train_cases & set(te):
+        raise ValueError("Synapse patient overlap")
+    if len(train_cases)!=18 or len(te)!=12:
+        raise ValueError(f"Expected 18/12 cases, got {len(train_cases)}/{len(te)}")
+    for ids, directory, suffix in ((tr,a.root_path,".npz"), (te,a.volume_path,".npy.h5")):
+        for x in ids:
+            if not (directory/(x+suffix)).is_file():
+                raise FileNotFoundError(directory/(x+suffix))
+    train = Synapse_dataset(str(a.root_path), str(a.list_dir), "train",
+                            transforms.Compose([RandomGenerator([a.img_size]*2)]))
+    test = Synapse_dataset(str(a.volume_path), str(a.list_dir), "test_vol")
+    return train, test, test, {"train_list_sha256":sha(a.list_dir/"train.txt"),"test_list_sha256":sha(a.list_dir/"test_vol.txt")}
+
+class ISIC(Dataset):
+    def __init__(self, a, split):
+        root = a.isic_root/split
+        def index(folder, mask):
+            result = {}
+            for p in sorted(folder.iterdir()):
+                if not p.is_file() or p.suffix.lower() not in ((".png",) if mask else (".jpg",".jpeg",".png")):
+                    continue
+                key = p.stem.lower()
+                if mask and key.endswith("_segmentation"):
+                    key = key[:-13]
+                if key in result:
+                    raise ValueError(f"Duplicate ISIC sample {key}")
+                result[key] = p
+            return result
+        images, masks = index(root/"images", False), index(root/"masks", True)
+        if not images or set(images)!=set(masks):
+            raise ValueError(f"Unmatched image/mask IDs in {root}")
+        self.ids = sorted(images)
+        self.samples = [(images[k],masks[k]) for k in self.ids]
+        self.training = split=="train"
+        self.size = a.img_size
+        ops = [utils.myNormalize(a.dataset, train=self.training), utils.myToTensor()]
+        if self.training:
+            ops.extend([utils.myRandomHorizontalFlip(.5),utils.myRandomVerticalFlip(.5),utils.myRandomRotation(.5,[0,360])])
+        ops.append(utils.myResize(self.size,self.size))
+        self.transform=transforms.Compose(ops)
+    def __len__(self):
+        return len(self.ids)
+    def __getitem__(self,i):
+        ip,mp=self.samples[i]
+        with Image.open(ip) as f:
+            image=np.array(f.convert("RGB"))
+        with Image.open(mp) as f:
+            mask=np.array(f.convert("L"))
+        if image.shape[:2]!=mask.shape or not np.isin(mask,[0,1,255]).all():
+            raise ValueError(f"Invalid ISIC sample {ip}")
+        if image.max()==image.min():
+            raise ValueError(f"Constant image: {ip}")
+        mask=(mask>0).astype(np.uint8)
+        x,y=self.transform((image,mask[...,None].astype(np.float32)))
+        if self.training:
+            return x.float(),y.float()
+        return x.float(),y.float(),image,mask,self.ids[i]
+
+def datasets(a):
+    if a.dataset=="synapse":
+        return synapse_data(a)
+    manifest=a.isic_root/"split_manifest.csv"
+    summary=a.isic_root/"split_summary.json"
+    meta=json.loads(summary.read_text(encoding="utf-8"))
+    name="ISIC2017" if a.dataset=="isic17" else "ISIC2018"
+    protocol="official_train_val_test" if a.dataset=="isic17" else "emcad_80_10_10_image_level"
+    if meta.get("dataset_name")!=name or meta.get("protocol")!=protocol:
+        raise ValueError("Unexpected EMCAD ISIC split protocol")
+    tr,va,te=(ISIC(a,s) for s in ("train","val","test"))
+    if set(tr.ids)&set(va.ids) or set(tr.ids)&set(te.ids) or set(va.ids)&set(te.ids):
+        raise ValueError("ISIC split overlap")
+    return tr,va,te,{"manifest_sha256":sha(manifest),"summary_sha256":sha(summary),"protocol":protocol}
+
+def author_dice(p,g):
+    # 严格保留原作者空掩膜约定，包括 pred非空/GT空返回1。
+    if p.any() and g.any():
+        return float(metric.binary.dc(p,g))
+    return float(p.any() and not g.any())
+
+def volume_prediction(model,image,size):
+    pred=np.zeros(image.shape,dtype=np.uint8)
+    for i,im in enumerate(image):
+        h,w=im.shape
+        x=zoom(im,(size/h,size/w),order=3) if (h,w)!=(size,size) else im
+        logits=model(torch.from_numpy(x.copy()).float()[None,None].cuda())
+        out=logits.argmax(1)[0].cpu().numpy()
+        pred[i]=zoom(out,(h/size,w/size),order=0) if (h,w)!=(size,size) else out
+    return pred
+
+def overlay(im, mask, palette):
+    im=im.astype(np.float32)
+    if im.ndim==2:
+        im=np.repeat(((im-im.min())/max(float(im.max()-im.min()),1e-8))[...,None]*255,3,axis=2)
+    out=im.copy()
+    for i,c in enumerate(palette,1):
+        loc=mask==i
+        out[loc]=.5*out[loc]+.5*np.array(colors.to_rgb(c))*255
+    return np.clip(out,0,255).astype(np.uint8)
+
+def export(p, name, image, gt, pred, a, probability=None):
+    p.mkdir(exist_ok=True,parents=True)
+    np.savez_compressed(p/(name+".npz"),image=image,gt=gt,pred=pred)
+    if probability is not None and a.save_probability:
+        np.save(p/(name+"_probability.npy"),probability)
+    if not a.save_png:
+        return
+    if image.ndim==3 and gt.ndim==3:
+        for i in range(len(gt)):
+            export_png(p,f"{name}_{i:04d}",image[i],gt[i],pred[i],COLOR_NAMES)
+    else:
+        export_png(p,name,image,gt,pred,["red"])
+
+def export_png(p,name,image,gt,pred,palette):
+    for key,arr in (("gt",gt),("pred",pred),("fp",(pred!=gt)&(pred>0)),("fn",(pred!=gt)&(gt>0)),("gt_overlay",overlay(image,gt,palette)),("pred_overlay",overlay(image,pred,palette))):
+        if arr.dtype==bool:
+            arr=arr.astype(np.uint8)*255
+        Image.fromarray(arr.astype(np.uint8)).save(p/(name+"_"+key+".png"))
+    im=image
+    if im.ndim==2:
+        im=(im-im.min())/max(float(im.max()-im.min()),1e-8)*255
+    Image.fromarray(im.astype(np.uint8)).save(p/(name+"_image.png"))
+
+@torch.no_grad()
+def evaluate(model,loader,a,criterion,full=False,output=None):
+    model.eval()
+    scores=[]; hd=[]; losses=[]; counts=np.zeros(4,dtype=np.int64)
+    start=time.perf_counter()
+    for i,item in enumerate(loader):
+        if a.smoke and i>=a.max_eval_cases:
+            break
+        if a.dataset=="synapse":
+            im=item["image"][0].numpy()
+            gt=item["label"][0].numpy()
+            name=item["case_name"][0]
+            if im.ndim!=3 or im.shape!=gt.shape or not np.isin(gt,np.arange(9)).all():
+                raise ValueError(f"Invalid volume: {name}")
+            pred=volume_prediction(model,im,a.img_size)
+            case=[]
+            for c,label in enumerate(CLASSES,1):
+                pp,gg=pred==c,gt==c
+                d=author_dice(pp,gg)
+                h=utils.calculate_metric_percase(pp.copy(),gg.copy())[1] if full else None
+                case.append(d)
+                if full:
+                    hd.append(h)
+                if output:
+                    both=pp.any() and gg.any()
+                    union=(pp|gg).sum()
+                    row(output/"per_sample.csv",{"case":name,"organ":label,"dice_author":d,"hd95_author":h,"iou":float((pp&gg).sum()/union) if union else None,"assd_grid":float(metric.binary.assd(pp,gg)) if both else None})
+            scores.extend(case)
+            if output:
+                export(output/"predictions",name,im,gt,pred,a)
+        else:
+            x,y,im,gt,n=item
+            prob=model(x.cuda())
+            losses.append(float(criterion(prob,y.cuda()).item()))
+            pred_small=prob[0,0].cpu().numpy()>=.5
+            true_small=y[0,0].numpy()>=.5
+            counts += [(pred_small&true_small).sum(),(pred_small&~true_small).sum(),(~pred_small&true_small).sum(),(~pred_small&~true_small).sum()]
+            gt=gt[0].numpy().astype(bool)
+            prob_orig=F.interpolate(prob,size=gt.shape,mode="bilinear",align_corners=False)[0,0].cpu().numpy()
+            pred=prob_orig>=.5
+            tp,fp,fn,tn=int((pred&gt).sum()),int((pred&~gt).sum()),int((~pred&gt).sum()),int((~pred&~gt).sum())
+            d=2*tp/max(2*tp+fp+fn,1)
+            scores.append(d)
+            if output:
+                row(output/"per_sample.csv",{"image":n[0],"dice":d,"iou":tp/max(tp+fp+fn,1),"precision":tp/max(tp+fp,1),"recall":tp/max(tp+fn,1),"specificity":tn/max(tn+fp,1),"mae":float(np.abs(prob_orig-gt).mean()),"hd95_grid":float(metric.binary.hd95(pred,gt)) if pred.any() and gt.any() else None,"assd_grid":float(metric.binary.assd(pred,gt)) if pred.any() and gt.any() else None})
+                export(output/"predictions",n[0],im[0].numpy(),gt.astype(np.uint8),pred.astype(np.uint8),a,prob_orig)
+    if not scores:
+        raise RuntimeError("No evaluated samples")
+    result={"dice":float(np.mean(scores)),"hd95":float(np.mean(hd)) if hd else None,"loss":float(np.mean(losses)) if losses else None,"seconds":time.perf_counter()-start}
+    if a.dataset!="synapse":
+        tp,fp,fn,tn=map(int,counts)
+        result.update(author_global_dice=2*tp/max(2*tp+fp+fn,1),author_global_iou=tp/max(tp+fp+fn,1),author_accuracy=(tp+tn)/max(tp+tn+fp+fn,1))
+    if output:
+        atomic_json(output/"metrics.json",result)
+    return result
+
+def main():
+    a=resolve(arg_parser().parse_args())
+    if not torch.cuda.is_available():
+        raise RuntimeError("CUDA GPU is required for VM-UNet selective scan")
+    utils.set_seed(a.seed)
+    run=reserve(a)
+    logging.basicConfig(level=logging.INFO,format="%(asctime)s %(message)s",handlers=[logging.FileHandler(run/"run.log",encoding="utf-8"),logging.StreamHandler()])
+    log=logging.getLogger("vmunet")
+    tr,va,te,metadata=datasets(a)
+    cfg=vars(a).copy()
+    cfg.update(metadata,train_count=len(tr),val_count=len(va),test_count=len(te),git_commit=subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip(),python=platform.python_version(),torch=torch.__version__,cuda=torch.version.cuda,gpu=torch.cuda.get_device_name(),conda=os.environ.get("CONDA_PREFIX"),classes=CLASSES if a.dataset=="synapse" else ["lesion"],depths=[2,2,2,2],depths_decoder=[2,2,2,1],optimizer="AdamW",scheduler="CosineAnnealingLR",selection="train_loss_original; optional test_vol monitoring" if a.dataset=="synapse" else "independent validation loss")
+    if a.mode=="train" and a.pretrain:
+        cfg["pretrained_sha256"]=sha(a.pretrained_weight)
+    if a.checkpoint:
+        cfg["checkpoint_sha256"]=sha(a.checkpoint)
+    atomic_json(run/"config.json",cfg)
+    log.info("CONFIG %s",json.dumps(cfg,default=str,ensure_ascii=False))
+    model=VMUNet(input_channels=3,num_classes=9 if a.dataset=="synapse" else 1,depths=[2,2,2,2],depths_decoder=[2,2,2,1],drop_path_rate=a.drop_path,load_ckpt_path=str(a.pretrained_weight) if a.mode=="train" and a.pretrain else None)
+    if a.mode=="train" and a.pretrain:
+        log.info("Loading pretrained %s SHA256=%s",a.pretrained_weight,cfg["pretrained_sha256"])
+        model.load_from()
+        log.info("Pretrained load completed without exception")
+    model=model.cuda()
+    log.info("MODEL %s",model)
+    log.info("PARAMS total=%d trainable=%d",sum(p.numel() for p in model.parameters()),sum(p.numel() for p in model.parameters() if p.requires_grad))
+    model.eval()
+    with torch.no_grad():
+        utils.cal_params_flops(model,a.img_size,log)
+    criterion=utils.CeDiceLoss(9,[1,1]) if a.dataset=="synapse" else utils.BceDiceLoss(1,1)
+    loader=lambda ds,b,shuffle: DataLoader(ds,batch_size=b,shuffle=shuffle,num_workers=a.num_workers,pin_memory=True)
+    vl,tl=loader(va,1,False),loader(te,1,False)
+    if a.mode!="train":
+        model.load_state_dict(torch.load(a.checkpoint,map_location="cpu"),strict=True)
+        log.info("Strict checkpoint loaded: %s",a.checkpoint)
+        log.info("Evaluation %s",evaluate(model,vl if a.mode=="val" else tl,a,criterion,True,run))
+        return
+    optimizer=torch.optim.AdamW(model.parameters(),lr=a.lr,weight_decay=a.weight_decay)
+    scheduler=torch.optim.lr_scheduler.CosineAnnealingLR(optimizer,T_max=a.t_max,eta_min=a.eta_min)
+    scaler=torch.cuda.amp.GradScaler(enabled=bool(a.amp))
+    train_loader=loader(tr,a.batch_size,True)
+    best=float("inf"); board=[]
+    for epoch in range(1,(1 if a.smoke else a.epochs)+1):
+        model.train()
+        torch.cuda.reset_peak_memory_stats()
+        start=time.perf_counter(); losses=[]
+        lr=optimizer.param_groups[0]["lr"]
+        for i,item in enumerate(train_loader):
+            if a.smoke and i>=a.max_train_batches:
+                break
+            x,y=(item["image"],item["label"]) if a.dataset=="synapse" else item
+            x,y=x.cuda().float(),y.cuda().float()
+            if a.dataset=="synapse" and not ((y>=0)&(y<=8)&(y==y.round())).all():
+                raise ValueError("Illegal Synapse training labels")
+            optimizer.zero_grad()
+            with torch.cuda.amp.autocast(enabled=bool(a.amp)):
+                out=model(x); loss=criterion(out,y)
+            if not torch.isfinite(loss):
+                raise FloatingPointError("Nonfinite loss")
+            scaler.scale(loss).backward()
+            scaler.step(optimizer); scaler.update()
+            losses.append(loss.item())
+            if i%20==0:
+                log.info("epoch=%d iter=%d loss=%.6f lr=%g",epoch,i,loss.item(),lr)
+        if not losses:
+            raise RuntimeError("No training batches")
+        scheduler.step()
+        loss=float(np.mean(losses))
+        elapsed=time.perf_counter()-start
+        peak=torch.cuda.max_memory_allocated()/1024**2
+        row(run/"train_history.csv",{"epoch":epoch,"loss":loss,"lr":lr,"seconds":elapsed,"peak_mib":peak})
+        log.info("epoch=%d loss=%.6f time=%.2fs peak=%.1f MiB",epoch,loss,elapsed,peak)
+        syn=a.dataset=="synapse"
+        val=None
+        if not syn or a.top_n_enabled or epoch%100==0 or a.smoke:
+            val=evaluate(model,vl,a,criterion,full=syn and not a.top_n_enabled)
+            row(run/"validation_history.csv",{"epoch":epoch,**val})
+            log.info("EVAL epoch=%d %s",epoch,val)
+        if syn and a.top_n_enabled and admits(val["dice"],board,a.top_n,a.top_n_threshold):
+            full=evaluate(model,vl,a,criterion,full=True)
+            name=f"epoch_{epoch:03d}_dice_{full['dice']*100:.4f}_h95_{full['hd95']:.4f}.pth"
+            save_state(run/name,model.state_dict())
+            entry={"epoch":epoch,"dice":val["dice"],"hd95":full["hd95"],"checkpoint":name,"split":"test_vol"}
+            board,removed=insert(board,entry,a.top_n)
+            atomic_json(run/"synapse_topn.json",board)
+            row(run/"synapse_topn_history.csv",entry)
+            for old in removed:
+                (run/old["checkpoint"]).unlink()
+            log.info("TOPN monitoring entry=%s",entry)
+        # Synapse author best uses training loss, not the 12-case leaderboard.
+        select=loss if syn else val["loss"]
+        if select<best:
+            best=select
+            save_state(run/"best.pth",model.state_dict())
+            atomic_json(run/"best.json",{"epoch":epoch,"selection_value":best,"selection_split":"train" if syn else "val"})
+        if a.save_last:
+            save_state(run/"last.pth",model.state_dict())
+    model.load_state_dict(torch.load(run/"best.pth",map_location="cpu"),strict=True)
+    log.info("Strict best checkpoint reload successful")
+    log.info("FINAL %s",evaluate(model,tl,a,criterion,True,run))
+
+if __name__=="__main__":
+    main()

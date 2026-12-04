@@ -8,6 +8,7 @@ from datasets.dataset import *
 from utils import *
 
 from datetime import datetime
+from research_paths import DATA_ROOT, PRETRAINED_WEIGHT
 import ml_collections
 
 # [中文学习注释] 类 setting_config：封装一个模块或配置；先读初始化再读 forward/调用方法。 
@@ -23,7 +24,7 @@ class setting_config:
         'depths': [2,2,2,2],
         'depths_decoder': [2,2,2,1],
         'drop_path_rate': 0.2,
-        'load_ckpt_path': './pre_trained_weights/vmamba_small_e238_ema.pth',
+        'load_ckpt_path': str(PRETRAINED_WEIGHT),
     }
     # [中文学习注释] 实验配置：必须对照当前选中的数据集与分支判断是否生效。
     datasets_name = 'synapse' 
@@ -31,13 +32,13 @@ class setting_config:
     input_size_w = 224
     if datasets_name == 'synapse':
         # [中文学习注释] 实验配置：必须对照当前选中的数据集与分支判断是否生效。
-        data_path = './data/Synapse/train_npz/'
+        data_path = str(DATA_ROOT / 'Synapse/train_npz') + '/'
         # [中文学习注释] 实验配置：必须对照当前选中的数据集与分支判断是否生效。
         datasets = Synapse_dataset
         # [中文学习注释] 实验配置：必须对照当前选中的数据集与分支判断是否生效。
-        list_dir = './data/Synapse/lists/lists_Synapse/'
+        list_dir = str(DATA_ROOT / 'Synapse/lists/lists_Synapse') + '/'
         # [中文学习注释] 实验配置：必须对照当前选中的数据集与分支判断是否生效。
-        volume_path = './data/Synapse/test_vol_h5/'
+        volume_path = str(DATA_ROOT / 'Synapse/test_vol_h5') + '/'
     else:
         raise Exception('datasets in not right!')
     
