@@ -25,7 +25,6 @@ from medpy import metric
 import matplotlib
 matplotlib.use("Agg")
 from matplotlib import colors
-from matplotlib import pyplot as plt
 from research_paths import PROJECT_ROOT, DATA_ROOT, PRETRAINED_WEIGHT
 from research_synapse_metrics import case_counts, author_case_dice, crop_pair
 from research_topn import admits, insert, better, validate_topn, selection_split, selection_value, topn_checkpoint_name
@@ -36,9 +35,7 @@ from datasets.dataset import Synapse_dataset, RandomGenerator
 from models.vmunet.vmunet import VMUNet
 import utils
 
-CLASSES = ["aorta", "gallbladder", "left kidney", "right kidney", "liver", "pancreas", "spleen", "stomach"]
-# 与 EMCAD 传给 overlay_masks 的有序 CSS4 颜色集合一致；实际库内部映射仍需实机比对。
-COLOR_NAMES = sorted(["red", "darkorange", "yellow", "forestgreen", "blue", "purple", "magenta", "cyan"])
+from research_synapse_visualization import CLASSES, COLOR_NAMES, save_emcad_slice
 
 def resource_snapshot():
     """Diagnostic only: Linux RSS and PyTorch allocator values, no CUDA synchronization."""
@@ -283,22 +280,24 @@ def export(p, name, image, gt, pred, a, probability=None):
     if not a.save_png:
         return
     if image.ndim==3 and gt.ndim==3:
+        # 主目录只保留与 EMCAD 同名、同渲染方式的论文叠加图和病例 NPZ。
+        # 原始标签 PNG 是 0..8 的类别 ID，不是灰度强度；另存到诊断子目录，
+        # 避免与 EMCAD 染色图混淆。无需再输出第二套自定义染色图。
+        raw_dir = p / "raw_png"
+        raw_dir.mkdir(exist_ok=True, parents=True)
         for i in range(len(gt)):
-            export_png(p,f"{name}_{i:04d}",image[i],gt[i],pred[i],COLOR_NAMES)
-            # 对照 EMCAD 原图叠加 API、颜色字典顺序、mask alpha、DPI；真实像素掩膜另存。
-            from segmentation_mask_overlay import overlay_masks
-            cmap={k:colors.CSS4_COLORS[k] for k in COLOR_NAMES}
-            for kind,labels in (("gt",gt[i]),("pred",pred[i])):
-                fig=overlay_masks(image[i],[labels==c for c in range(1,9)],labels=CLASSES,colors=cmap,mask_alpha=.5)
-                try:
-                    fig.savefig(p/f"{name}_{i}_{kind}.png",bbox_inches="tight",dpi=300)
-                finally:
-                    plt.close(fig)
+            save_emcad_slice(p, name, i, image[i], gt[i], pred[i])
+            export_png(raw_dir, f"{name}_{i:04d}", image[i], gt[i], pred[i],
+                       COLOR_NAMES, include_overlay=False)
     else:
         export_png(p,name,image,gt,pred,["red"])
 
-def export_png(p,name,image,gt,pred,palette):
-    for key,arr in (("gt",gt),("pred",pred),("fp",(pred!=gt)&(pred>0)),("fn",(pred!=gt)&(gt>0)),("gt_overlay",overlay(image,gt,palette)),("pred_overlay",overlay(image,pred,palette))):
+def export_png(p,name,image,gt,pred,palette,include_overlay=True):
+    # 类别 ID 保持原值，便于后续逐像素分析；ISIC 原有输出不变。
+    arrays = [("gt",gt),("pred",pred),("fp",(pred!=gt)&(pred>0)),("fn",(pred!=gt)&(gt>0))]
+    if include_overlay:
+        arrays.extend([("gt_overlay",overlay(image,gt,palette)),("pred_overlay",overlay(image,pred,palette))])
+    for key,arr in arrays:
         if arr.dtype==bool:
             arr=arr.astype(np.uint8)*255
         Image.fromarray(arr.astype(np.uint8)).save(p/(name+"_"+key+".png"))
