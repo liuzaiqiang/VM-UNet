@@ -30,6 +30,7 @@ from research_paths import PROJECT_ROOT, DATA_ROOT, PRETRAINED_WEIGHT
 from research_synapse_metrics import case_counts, author_case_dice, crop_pair
 from research_topn import admits, insert, better, validate_topn, selection_split, selection_value, topn_checkpoint_name
 from research_best import validate_best_dice_threshold, best_dice_eligible
+from research_synapse_report import metric_means, format_metrics
 from research_isic import AUTHOR_PROTOCOL, author_isic_root, load_author_pairs, pair_digest, assert_disjoint
 from datasets.dataset import Synapse_dataset, RandomGenerator
 from models.vmunet.vmunet import VMUNet
@@ -310,6 +311,9 @@ def export_png(p,name,image,gt,pred,palette):
 def evaluate(model,loader,a,criterion,full=False,output=None):
     model.eval()
     scores=[]; hd=[]; ious=[]; assds=[]; losses=[]; counts=np.zeros(4,dtype=np.int64)
+    # 完整明细仅用于独立 Synapse 测试/验证；训练和 TopN 不额外计算背景距离或打印明细。
+    detailed = a.dataset=="synapse" and full and output is not None and a.mode in ("test","val")
+    class_rows = {c:[] for c in range(9)} if detailed else None
     start=time.perf_counter()
     for i,item in enumerate(loader):
         if a.smoke and i>=a.max_eval_cases:
@@ -328,9 +332,12 @@ def evaluate(model,loader,a,criterion,full=False,output=None):
             pred=volume_prediction(model,im,a.img_size)
             matrix=case_counts(pred,gt)
             case=[]
-            for c,label in enumerate(CLASSES,1):
+            case_rows=[]
+            labels = ["background"]+CLASSES if detailed else CLASSES
+            for c,label in enumerate(labels,0 if detailed else 1):
                 d=author_case_dice(matrix,c)
-                case.append(d)
+                if c != 0:
+                    case.append(d)
                 h=iou=assd=None
                 if full:
                     pcount=int(matrix[c,:].sum())
@@ -347,11 +354,23 @@ def evaluate(model,loader,a,criterion,full=False,output=None):
                         h=float(metric.binary.hd95(pp,gg))
                         assd=float(metric.binary.assd(pp,gg))
                         del pp,gg
-                    hd.append(h)
-                    if iou is not None: ious.append(iou)
-                    if assd is not None: assds.append(assd)
-                if output:
+                    # 背景仅作附加诊断；绝不纳入原作者8前景类的全局统计。
+                    if c != 0:
+                        hd.append(h)
+                        if iou is not None: ious.append(iou)
+                        if assd is not None: assds.append(assd)
+                if detailed:
+                    detail={"dice":d,"hd95":h,"iou":iou,"assd_grid":assd}
+                    class_rows[c].append(detail)
+                    if c != 0:
+                        case_rows.append(detail)
+                    evlog.info("SYNAPSE_CASE_CLASS case=%s class_id=%d class=%s %s",name,c,label,format_metrics(detail))
+                # 保持既有 per_sample.csv 的96行前景器官协议，背景明细仅在日志呈现。
+                if output and c != 0:
                     row(output/"per_sample.csv",{"case":name,"organ":label,"dice_author":d,"hd95_author":h,"iou":iou,"assd_grid":assd})
+            if detailed:
+                summary=metric_means(case_rows)
+                evlog.info("SYNAPSE_CASE_METRICS index=%d case=%s foreground_classes=8 %s",i+1,name,format_metrics(summary))
             scores.extend(case)
             if output:
                 export(output/"predictions",name,im,gt,pred,a)
@@ -379,6 +398,13 @@ def evaluate(model,loader,a,criterion,full=False,output=None):
     result={"dice":float(np.mean(scores)),"hd95":float(np.mean(hd)) if hd else None,"loss":float(np.mean(losses)) if losses else None,"seconds":time.perf_counter()-start}
     if a.dataset=="synapse" and full:
         result.update(iou=float(np.mean(ious)) if ious else None,assd_grid=float(np.mean(assds)) if assds else None,iou_defined_count=len(ious),assd_defined_count=len(assds))
+    if detailed:
+        evlog=logging.getLogger("vmunet")
+        evlog.info("========== SYNAPSE TEST CLASS SUMMARY (background excluded from foreground mean; distances in grid units) ==========")
+        for c,label in enumerate(["background"]+CLASSES):
+            items=class_rows[c]
+            evlog.info("SYNAPSE_CLASS_MEAN class_id=%d class=%s cases=%d iou_defined=%d assd_defined=%d %s",c,label,len(items),sum(r["iou"] is not None for r in items),sum(r["assd_grid"] is not None for r in items),format_metrics(metric_means(items)))
+        evlog.info("SYNAPSE_TEST_SUMMARY cases=%d foreground_classes=8 case_organ_pairs=%d iou_defined=%d assd_defined=%d %s seconds=%.4f",len(class_rows[1]),len(scores),len(ious),len(assds),format_metrics(result),result["seconds"])
     if a.dataset!="synapse":
         tp,fp,fn,tn=map(int,counts)
         result.update(author_global_dice=2*tp/max(2*tp+fp+fn,1),author_global_iou=tp/max(tp+fp+fn,1),author_accuracy=(tp+tn)/max(tp+tn+fp+fn,1))
