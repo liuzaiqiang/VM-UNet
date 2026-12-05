@@ -315,8 +315,10 @@ def evaluate(model,loader,a,criterion,full=False,output=None):
             if im.ndim!=3 or im.shape!=gt.shape:
                 raise ValueError(f"Invalid volume: {name}")
             evlog=logging.getLogger("vmunet")
-            case_start=time.perf_counter()
-            evlog.info("SYNAPSE_CASE_START index=%d name=%s full=%s shape=%s resources=%s",i+1,name,full,im.shape,resource_snapshot())
+            # 病例级诊断仅按需启用；关闭时不读取 /proc、不采样 CUDA、不逐病例计时。
+            if a.case_log_enabled:
+                case_start=time.perf_counter()
+                evlog.info("SYNAPSE_CASE_START index=%d name=%s full=%s shape=%s resources=%s",i+1,name,full,im.shape,resource_snapshot())
             pred=volume_prediction(model,im,a.img_size)
             matrix=case_counts(pred,gt)
             case=[]
@@ -333,7 +335,8 @@ def evaluate(model,loader,a,criterion,full=False,output=None):
                     # Same author empty-mask convention; the joint ROI preserves grid distances.
                     h=0.0
                     if pcount and gcount:
-                        evlog.info("SYNAPSE_DISTANCE_START case=%s organ=%s",name,label)
+                        if a.case_log_enabled:
+                            evlog.info("SYNAPSE_DISTANCE_START case=%s organ=%s",name,label)
                         pp,gg=crop_pair(pred==c,gt==c)
                         h=float(metric.binary.hd95(pp,gg))
                         assd=float(metric.binary.assd(pp,gg))
@@ -347,7 +350,8 @@ def evaluate(model,loader,a,criterion,full=False,output=None):
             if output:
                 export(output/"predictions",name,im,gt,pred,a)
             del im,gt,pred,item,matrix
-            evlog.info("SYNAPSE_CASE_DONE index=%d name=%s dice=%.6f seconds=%.3f resources=%s",i+1,name,float(np.mean(case)),time.perf_counter()-case_start,resource_snapshot())
+            if a.case_log_enabled:
+                evlog.info("SYNAPSE_CASE_DONE index=%d name=%s dice=%.6f seconds=%.3f resources=%s",i+1,name,float(np.mean(case)),time.perf_counter()-case_start,resource_snapshot())
         else:
             x,y,im,gt,n=item
             prob=model(x.cuda())
@@ -404,6 +408,14 @@ def load_author_pretrain(model,path,log):
 
 def main():
     a=resolve(arg_parser().parse_args())
+    # 正式训练默认精简日志；故障排查可用环境变量显式打开细粒度诊断。
+    # 独立测试保留病例进度（含距离指标及可能较慢的 PNG 导出）。
+    a.batch_log_interval=int(os.environ.get("BATCH_LOG_INTERVAL","0"))
+    a.case_log_enabled=int(os.environ.get("CASE_LOG_ENABLED","0" if a.mode=="train" else "1"))
+    if a.batch_log_interval<0:
+        raise ValueError("BATCH_LOG_INTERVAL must be >= 0 (0 disables batch diagnostics)")
+    if a.case_log_enabled not in (0,1):
+        raise ValueError("CASE_LOG_ENABLED must be 0 or 1")
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA GPU is required for VM-UNet selective scan")
     utils.set_seed(a.seed)
@@ -459,22 +471,20 @@ def main():
     scaler=torch.cuda.amp.GradScaler(enabled=bool(a.amp))
     train_loader=loader(tr,a.batch_size,True)
     best=None; board=[]
-    batch_log_interval=int(os.environ.get("BATCH_LOG_INTERVAL","1"))
-    if batch_log_interval<1:
-        raise ValueError("BATCH_LOG_INTERVAL must be >= 1")
-    log.info("TRAIN_DIAGNOSTICS pid=%d batch_log_interval=%d resources=%s",os.getpid(),batch_log_interval,resource_snapshot())
+    batch_log_interval=a.batch_log_interval
+    log.info("TRAIN_DIAGNOSTICS pid=%d batch_log_interval=%d case_log_enabled=%d resources=%s",os.getpid(),batch_log_interval,a.case_log_enabled,resource_snapshot())
     for epoch in range(1,(1 if a.smoke else a.epochs)+1):
         model.train()
         torch.cuda.reset_peak_memory_stats()
         start=time.perf_counter(); losses=[]
         lr=optimizer.param_groups[0]["lr"]
-        log.info("TRAIN_EPOCH_START epoch=%d batches=%d resources=%s",epoch,len(train_loader),resource_snapshot())
+        log.info("TRAIN_EPOCH_START epoch=%d batches=%d",epoch,len(train_loader))
         for i,item in enumerate(train_loader):
             if a.smoke and i>=a.max_train_batches:
                 break
-            batch_start=time.perf_counter()
-            trace_batch=i%batch_log_interval==0
+            trace_batch=batch_log_interval>0 and i%batch_log_interval==0
             if trace_batch:
+                batch_start=time.perf_counter()
                 log.info("TRAIN_BATCH_START epoch=%d iter=%d resources=%s",epoch,i,resource_snapshot())
             x,y=(item["image"],item["label"]) if a.dataset=="synapse" else item
             x,y=x.cuda().float(),y.cuda().float()
@@ -512,7 +522,7 @@ def main():
         elapsed=time.perf_counter()-start
         peak=torch.cuda.max_memory_allocated()/1024**2
         row(run/"train_history.csv",{"epoch":epoch,"loss":loss,"lr":lr,"seconds":elapsed,"peak_mib":peak})
-        log.info("epoch=%d loss=%.6f time=%.2fs peak=%.1f MiB",epoch,loss,elapsed,peak)
+        log.info("epoch=%d loss=%.6f lr=%g time=%.2fs peak=%.1f MiB",epoch,loss,lr,elapsed,peak)
         syn=a.dataset=="synapse"
         mode=a.selection_metric
         split=selection_split(a.dataset,mode)
@@ -547,7 +557,10 @@ def main():
         report=val
         fields=("dice","hd95","loss","seconds","iou","assd_grid","iou_defined_count","assd_defined_count","author_global_dice","author_global_iou","author_accuracy")
         row(run/"validation_history.csv",{"epoch":epoch,"split":"test_vol" if syn else "val",**{k:report.get(k) for k in fields}})
-        log.info("EVAL epoch=%d %s",epoch,report)
+        # Synapse 已通过 SYNAPSE_DICE_RESULT 记录本轮 Dice 与耗时，避免重复 EVAL。
+        # ISIC 没有专用 Dice 日志，仍保留完整 EVAL。
+        if not syn:
+            log.info("EVAL epoch=%d %s",epoch,report)
         # Best 与 TopN 使用同一个 selection_metric，但 Best 不受榜单阈值限制。
         if better(select,best,mode):
             save_state(run/"best.pth",model.state_dict())

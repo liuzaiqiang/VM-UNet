@@ -25,6 +25,8 @@ fi
 # TOP_N_ENABLED 只适用于 Synapse。
 # 训练全部结束后不自动测试；日志记录 best.pth 绝对路径，需要时手动运行 start_test_synapse.sh。
 # CHECKPOINT 为测试权重绝对路径；必须同时保留同目录 config.json。
+# 正式训练默认精简日志。故障排查可显式开启：BATCH_LOG_INTERVAL=1 CASE_LOG_ENABLED=1。
+# BATCH_LOG_INTERVAL=0 关闭逐 batch 诊断；正整数表示间隔。CASE_LOG_ENABLED=0/1 控制病例诊断。
 # CONDA_BASE / CONDA_ENV_PREFIX 可针对每台服务器覆盖。
 set -euo pipefail
 exec bash "$(dirname "${BASH_SOURCE[0]}")/_launch.sh" train synapse "$@"
