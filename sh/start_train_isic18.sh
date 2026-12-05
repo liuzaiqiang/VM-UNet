@@ -7,6 +7,9 @@
 export SAVE_LAST="${SAVE_LAST:-1}"
 # loss：作者 val（与最终测试共用）平均 Loss 最小；dice：独立验证集作者全局 Dice 最大。
 export SELECTION_METRIC="${SELECTION_METRIC:-loss}"
+# Best 独立保存门槛（百分数）：Dice 模式须严格超过该值且创历史新高；0 关闭门槛，Loss 模式不受影响。
+# 所有轮次未达标时不生成 best.pth；仍记录历史最高值，TopN 和 last.pth 不受影响。
+export BEST_DICE_THRESHOLD="${BEST_DICE_THRESHOLD:-75}"
 # 固定每个 Epoch 评价一次，不设周期跳过开关；使用独立验证集，记录验证 Loss 和 Dice。
 # TOP_N_ENABLED 只适用于 Synapse。
 # CHECKPOINT 为测试权重绝对路径；必须同时保留同目录 config.json。

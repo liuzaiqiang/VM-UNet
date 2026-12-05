@@ -48,7 +48,7 @@ args=("$MODE" "$DATASET" --seed "${SEED:-42}" --batch-size "${BATCH_SIZE:-8}" --
 
 
 # 默认路径由 Python 解析上四级；显式环境变量仅在用户设置后覆盖。
-for pair in TOP_N_THRESHOLD:top-n-threshold TOP_N_LOSS_THRESHOLD:top-n-loss-threshold IMG_SIZE:img-size T_MAX:t-max DATA_ROOT:data-root PRETRAINED_WEIGHT:pretrained-weight OUTPUT_ROOT:output-root CHECKPOINT:checkpoint ISIC_ROOT:isic-root ROOT_PATH:root-path VOLUME_PATH:volume-path LIST_DIR:list-dir; do
+for pair in BEST_DICE_THRESHOLD:best-dice-threshold TOP_N_THRESHOLD:top-n-threshold TOP_N_LOSS_THRESHOLD:top-n-loss-threshold IMG_SIZE:img-size T_MAX:t-max DATA_ROOT:data-root PRETRAINED_WEIGHT:pretrained-weight OUTPUT_ROOT:output-root CHECKPOINT:checkpoint ISIC_ROOT:isic-root ROOT_PATH:root-path VOLUME_PATH:volume-path LIST_DIR:list-dir; do
   key="${pair%%:*}"; flag="${pair#*:}"
   if [[ -n "${!key:-}" ]]; then args+=("--$flag" "${!key}"); fi
 done

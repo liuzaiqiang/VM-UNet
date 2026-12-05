@@ -29,6 +29,7 @@ from matplotlib import pyplot as plt
 from research_paths import PROJECT_ROOT, DATA_ROOT, PRETRAINED_WEIGHT
 from research_synapse_metrics import case_counts, author_case_dice, crop_pair
 from research_topn import admits, insert, better, validate_topn, selection_split, selection_value, topn_checkpoint_name
+from research_best import validate_best_dice_threshold, best_dice_eligible
 from research_isic import AUTHOR_PROTOCOL, author_isic_root, load_author_pairs, pair_digest, assert_disjoint
 from datasets.dataset import Synapse_dataset, RandomGenerator
 from models.vmunet.vmunet import VMUNet
@@ -88,6 +89,8 @@ def arg_parser():
     p.add_argument("mode", choices=["train", "val", "test"])
     p.add_argument("dataset", choices=["synapse", "isic17", "isic18"])
     p.add_argument("--selection-metric", choices=["loss", "dice"], default="loss")
+    # 独立于 TopN 的 Best 权重保存门槛，单位为百分数；0 表示关闭门槛。
+    p.add_argument("--best-dice-threshold", type=float, default=75.0)
     for name, typ, default in [
         ("seed", int, 42), ("batch-size", int, 32), ("epochs", int, 300),
         ("lr", float, .001), ("eta-min", float, .00001), ("weight-decay", float, .01),
@@ -121,6 +124,8 @@ def resolve(a):
             setattr(a, k, saved[k])
         a.checkpoint_selection_metric = saved.get("selection_metric", "loss")
         a.selection_metric = a.checkpoint_selection_metric
+        # 旧版权重没有此配置，按历史无门槛策略恢复；测试不受门槛限制。
+        a.best_dice_threshold = saved.get("best_dice_threshold", 0.0)
         if not syn:
             if saved.get("protocol") != AUTHOR_PROTOCOL:
                 raise ValueError("ISIC checkpoint was not trained with the author train/val protocol; use its original commit or retrain. Refusing to silently change evaluation data.")
@@ -132,6 +137,7 @@ def resolve(a):
         a.saved_split_hashes = {k:v for k,v in saved.items() if k in ("isic_train_sha256","isic_val_sha256","train_list_sha256","test_list_sha256")}
         if saved.get("smoke") and not a.smoke:
             raise ValueError("Smoke checkpoint requires --smoke 1; never use it for formal results")
+    validate_best_dice_threshold(a.best_dice_threshold)
     a.img_size = a.img_size or (224 if syn else 256)
     a.t_max = a.t_max or (100 if syn else 50)
     if a.img_size < 32 or a.img_size % 32 or a.batch_size < 1 or a.epochs < 1 or a.t_max < 1 or a.num_workers < 0:
@@ -470,7 +476,8 @@ def main():
     scheduler=torch.optim.lr_scheduler.CosineAnnealingLR(optimizer,T_max=a.t_max,eta_min=a.eta_min)
     scaler=torch.cuda.amp.GradScaler(enabled=bool(a.amp))
     train_loader=loader(tr,a.batch_size,True)
-    best=None; board=[]
+    # best 记录全部轮次的历史最优值，即使该值尚未达到权重保存门槛。
+    best=None; best_epoch=None; best_saved=False; board=[]
     batch_log_interval=a.batch_log_interval
     log.info("TRAIN_DIAGNOSTICS pid=%d batch_log_interval=%d case_log_enabled=%d resources=%s",os.getpid(),batch_log_interval,a.case_log_enabled,resource_snapshot())
     for epoch in range(1,(1 if a.smoke else a.epochs)+1):
@@ -561,13 +568,22 @@ def main():
         # ISIC 没有专用 Dice 日志，仍保留完整 EVAL。
         if not syn:
             log.info("EVAL epoch=%d %s",epoch,report)
-        # Best 与 TopN 使用同一个 selection_metric，但 Best 不受榜单阈值限制。
+        # 先独立维护历史最优值，再决定是否保存 Best。TopN 不读取 Best 门槛。
         if better(select,best,mode):
-            save_state(run/"best.pth",model.state_dict())
             best=select
-            atomic_json(run/"best.json",{"epoch":epoch,"selection_metric":mode,"selection_value":best,"selection_split":split,"direction":"min" if mode=="loss" else "max","train_loss":loss,"dice":report.get("dice") if report else None,"author_global_dice":report.get("author_global_dice") if report else None})
-            log.info("BEST updated epoch=%d metric=%s split=%s value=%.10g",epoch,mode,split,best)
+            best_epoch=epoch
+            if best_dice_eligible(select,mode,a.best_dice_threshold):
+                save_state(run/"best.pth",model.state_dict())
+                best_saved=True
+                atomic_json(run/"best.json",{"epoch":epoch,"selection_metric":mode,"selection_value":best,"selection_split":split,"direction":"min" if mode=="loss" else "max","train_loss":loss,"dice":report.get("dice") if report else None,"author_global_dice":report.get("author_global_dice") if report else None,"best_dice_threshold":a.best_dice_threshold})
+                log.info("BEST updated epoch=%d metric=%s split=%s value=%.10g",epoch,mode,split,best)
+            else:
+                log.info("BEST skipped epoch=%d dice_percent=%.6f threshold=%.6g (requires strictly greater; historical best updated)",epoch,100*best,a.best_dice_threshold)
         log.info("SELECTION epoch=%d metric=%s split=%s value=%.10g best=%.10g",epoch,mode,split,select,best)
+    # 即使没有保存任何 Best 权重，也持久化全部轮次的历史最优结果。
+    atomic_json(run/"best_observed.json",{"epoch":best_epoch,"selection_metric":mode,"selection_split":split,"selection_value":best,"best_dice_threshold":a.best_dice_threshold,"best_checkpoint_saved":best_saved})
+    if not best_saved:
+        log.warning("BEST not saved: historical_best_epoch=%s metric=%s value=%s threshold_percent=%g; no best.pth generated",best_epoch,mode,best,a.best_dice_threshold)
     # Only save the final epoch once, after successful completion of the training loop.
     # This must precede loading best.pth, otherwise last.pth would contain the best epoch.
     if a.save_last == 1:
@@ -578,9 +594,16 @@ def main():
     # Synapse training and standalone testing are separate tasks.
     # Keep in-training monitoring and checkpoint selection unchanged.
     if a.dataset == "synapse":
-        log.info("TRAIN COMPLETE: Synapse final automatic test disabled; checkpoint=%s; use sh/start_test_synapse.sh for standalone testing", (run/"best.pth").resolve())
+        if best_saved:
+            log.info("TRAIN COMPLETE: Synapse final automatic test disabled; checkpoint=%s; use sh/start_test_synapse.sh for standalone testing", (run/"best.pth").resolve())
+        else:
+            log.info("TRAIN COMPLETE: Synapse final automatic test disabled; no best.pth met the saving policy; see best_observed.json")
         return
     # ISIC2017/2018 follow the author: automatic testing on the same val loader.
+    # 无合格 Best 时正常结束，不自动以 last 或 TopN 替代，也不加载不存在的文件。
+    if not best_saved:
+        log.info("TRAIN COMPLETE: ISIC automatic final test skipped because no best.pth met the saving policy; see best_observed.json")
+        return
     model.load_state_dict(torch.load(run/"best.pth",map_location="cpu"),strict=True)
     log.info("Strict best checkpoint reload successful: %s", (run/"best.pth").resolve())
     log.info("FINAL %s",evaluate(model,tl,a,criterion,True,run))

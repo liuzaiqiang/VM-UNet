@@ -8,6 +8,9 @@ export SAVE_LAST="${SAVE_LAST:-1}"
 # loss：训练集平均 Loss 最小；dice：12病例 test_vol Dice 最大（并非独立验证集）。
 # 同一参数同时控制 best.pth 与 TopN 排名；默认 dice。
 export SELECTION_METRIC="${SELECTION_METRIC:-dice}"
+# Best 独立保存门槛（百分数）：Dice 模式须严格超过该值且创历史新高；0 关闭门槛，Loss 模式不受影响。
+# 所有轮次未达标时不生成 best.pth；仍记录历史最高值，TopN 和 last.pth 不受影响。
+export BEST_DICE_THRESHOLD="${BEST_DICE_THRESHOLD:-75}"
 # 固定每个 Epoch 在12病例 test_vol 上只计算 Dice 并记录耗时；仅 TopN 入榜候选补算完整指标。
 # 0/1 控制是否启用 TopN；榜单数量默认5。Best 不受榜单门槛影响。
 export TOP_N_ENABLED="${TOP_N_ENABLED:-1}"
@@ -23,7 +26,7 @@ fi
 
 
 # TOP_N_ENABLED 只适用于 Synapse。
-# 训练全部结束后不自动测试；日志记录 best.pth 绝对路径，需要时手动运行 start_test_synapse.sh。
+# 训练全部结束后不自动测试；若生成 best.pth 则日志记录绝对路径，否则报告未达门槛。需要时手动运行 start_test_synapse.sh。
 # CHECKPOINT 为测试权重绝对路径；必须同时保留同目录 config.json。
 # 正式训练默认精简日志。故障排查可显式开启：BATCH_LOG_INTERVAL=1 CASE_LOG_ENABLED=1。
 # BATCH_LOG_INTERVAL=0 关闭逐 batch 诊断；正整数表示间隔。CASE_LOG_ENABLED=0/1 控制病例诊断。
