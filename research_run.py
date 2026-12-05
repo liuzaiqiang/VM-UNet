@@ -482,7 +482,6 @@ def main():
     log.info("TRAIN_DIAGNOSTICS pid=%d batch_log_interval=%d case_log_enabled=%d resources=%s",os.getpid(),batch_log_interval,a.case_log_enabled,resource_snapshot())
     for epoch in range(1,(1 if a.smoke else a.epochs)+1):
         model.train()
-        torch.cuda.reset_peak_memory_stats()
         start=time.perf_counter(); losses=[]
         lr=optimizer.param_groups[0]["lr"]
         log.info("TRAIN_EPOCH_START epoch=%d batches=%d",epoch,len(train_loader))
@@ -527,9 +526,9 @@ def main():
         scheduler.step()
         loss=float(np.mean(losses))
         elapsed=time.perf_counter()-start
-        peak=torch.cuda.max_memory_allocated()/1024**2
-        row(run/"train_history.csv",{"epoch":epoch,"loss":loss,"lr":lr,"seconds":elapsed,"peak_mib":peak})
-        log.info("epoch=%d loss=%.6f lr=%g time=%.2fs peak=%.1f MiB",epoch,loss,lr,elapsed,peak)
+        # 轮次摘要仅记录训练指标和耗时，不重置或查询峰值显存。
+        row(run/"train_history.csv",{"epoch":epoch,"loss":loss,"lr":lr,"seconds":elapsed})
+        log.info("epoch=%d loss=%.6f lr=%g time=%.2fs",epoch,loss,lr,elapsed)
         syn=a.dataset=="synapse"
         mode=a.selection_metric
         split=selection_split(a.dataset,mode)
