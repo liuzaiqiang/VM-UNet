@@ -27,7 +27,7 @@ matplotlib.use("Agg")
 from matplotlib import colors
 from research_paths import PROJECT_ROOT, DATA_ROOT, PRETRAINED_WEIGHT
 from research_synapse_metrics import case_counts, author_case_dice, crop_pair
-from research_topn import admits, insert, better, validate_topn, selection_split, selection_value, topn_checkpoint_name
+from research_topn import admits, insert, better, validate_topn, selection_split, selection_value, evaluated_checkpoint_name
 from research_best import validate_best_dice_threshold, best_dice_eligible
 from research_synapse_report import metric_means, format_metrics
 from research_isic import AUTHOR_PROTOCOL, author_isic_root, load_author_pairs, pair_digest, assert_disjoint
@@ -313,6 +313,8 @@ def evaluate(model,loader,a,criterion,full=False,output=None):
     # 完整明细仅用于独立 Synapse 测试/验证；训练和 TopN 不额外计算背景距离或打印明细。
     detailed = a.dataset=="synapse" and full and output is not None and a.mode in ("test","val")
     class_rows = {c:[] for c in range(9)} if detailed else None
+    case_report, organ_report = [], []
+    case_details = []
     start=time.perf_counter()
     for i,item in enumerate(loader):
         if a.smoke and i>=a.max_eval_cases:
@@ -363,13 +365,14 @@ def evaluate(model,loader,a,criterion,full=False,output=None):
                     class_rows[c].append(detail)
                     if c != 0:
                         case_rows.append(detail)
-                    evlog.info("SYNAPSE_CASE_CLASS case=%s class_id=%d class=%s %s",name,c,label,format_metrics(detail))
+                    organ_report.append("SYNAPSE_CASE_CLASS case=%s class_id=%d class=%s %s" % (name,c,label,format_metrics(detail)))
+                    case_details.append(dict(case=name,class_id=c,organ=label,**detail))
                 # 保持既有 per_sample.csv 的96行前景器官协议，背景明细仅在日志呈现。
                 if output and c != 0:
                     row(output/"per_sample.csv",{"case":name,"organ":label,"dice_author":d,"hd95_author":h,"iou":iou,"assd_grid":assd})
             if detailed:
                 summary=metric_means(case_rows)
-                evlog.info("SYNAPSE_CASE_METRICS index=%d case=%s foreground_classes=8 %s",i+1,name,format_metrics(summary))
+                case_report.append("SYNAPSE_CASE_METRICS index=%d case=%s foreground_classes=8 %s" % (i+1,name,format_metrics(summary)))
             scores.extend(case)
             if output:
                 export(output/"predictions",name,im,gt,pred,a)
@@ -396,14 +399,20 @@ def evaluate(model,loader,a,criterion,full=False,output=None):
         raise RuntimeError("No evaluated samples")
     result={"dice":float(np.mean(scores)),"hd95":float(np.mean(hd)) if hd else None,"loss":float(np.mean(losses)) if losses else None,"seconds":time.perf_counter()-start}
     if a.dataset=="synapse" and full:
+        if len(scores)%8:
+            raise RuntimeError("Incomplete foreground Dice rows")
+        result.update(cases=len(scores)//8,organ_dice=np.asarray(scores,dtype=float).reshape(-1,8).mean(axis=0).tolist())
         result.update(iou=float(np.mean(ious)) if ious else None,assd_grid=float(np.mean(assds)) if assds else None,iou_defined_count=len(ious),assd_defined_count=len(assds))
     if detailed:
         evlog=logging.getLogger("vmunet")
-        evlog.info("========== SYNAPSE TEST CLASS SUMMARY (background excluded from foreground mean; distances in grid units) ==========")
+        report_lines = ["========== SYNAPSE TEST METRICS REPORT (background excluded from foreground mean; distances in grid units) ==========", "PART 1: PER CASE MEAN", *case_report, "PART 2: PER CASE PER ORGAN", *organ_report, "PART 3: PER ORGAN MEAN"]
         for c,label in enumerate(["background"]+CLASSES):
             items=class_rows[c]
-            evlog.info("SYNAPSE_CLASS_MEAN class_id=%d class=%s cases=%d iou_defined=%d assd_defined=%d %s",c,label,len(items),sum(r["iou"] is not None for r in items),sum(r["assd_grid"] is not None for r in items),format_metrics(metric_means(items)))
-        evlog.info("SYNAPSE_TEST_SUMMARY cases=%d foreground_classes=8 case_organ_pairs=%d iou_defined=%d assd_defined=%d %s seconds=%.4f",len(class_rows[1]),len(scores),len(ious),len(assds),format_metrics(result),result["seconds"])
+            report_lines.append("SYNAPSE_CLASS_MEAN class_id=%d class=%s cases=%d iou_defined=%d assd_defined=%d %s" % (c,label,len(items),sum(r["iou"] is not None for r in items),sum(r["assd_grid"] is not None for r in items),format_metrics(metric_means(items))))
+        report_lines.extend(["PART 4: OVERALL MEAN", "SYNAPSE_TEST_SUMMARY cases=%d foreground_classes=8 case_organ_pairs=%d iou_defined=%d assd_defined=%d %s seconds=%.4f" % (len(class_rows[1]),len(scores),len(ious),len(assds),format_metrics(result),result["seconds"]), "========== END SYNAPSE TEST METRICS REPORT =========="])
+        result["case_class_metrics"] = case_details
+        result["by_organ"] = {label:metric_means(class_rows[c]) for c,label in enumerate(["background"]+CLASSES)}
+        evlog.info("\n%s", "\n".join(report_lines))
     if a.dataset!="synapse":
         tp,fp,fn,tn=map(int,counts)
         result.update(author_global_dice=2*tp/max(2*tp+fp+fn,1),author_global_iou=tp/max(tp+fp+fn,1),author_accuracy=(tp+tn)/max(tp+tn+fp+fn,1))
@@ -466,7 +475,7 @@ def main():
         cfg["validation_full_synapse_metrics"]=False
         if a.dataset=="synapse":
             cfg["synapse_epoch_metrics"]="dice_only"
-            cfg["synapse_full_metrics_policy"]="topn_candidate_only"
+            cfg["synapse_full_metrics_policy"]="topn_best_last_checkpoint_only"
     if a.mode=="train" and a.pretrain:
         cfg["pretrained_sha256"]=sha(a.pretrained_weight)
     if a.checkpoint:
@@ -503,6 +512,7 @@ def main():
     train_loader=loader(tr,a.batch_size,True)
     # best 记录全部轮次的历史最优值，即使该值尚未达到权重保存门槛。
     best=None; best_epoch=None; best_saved=False; board=[]
+    best_name=None
     batch_log_interval=a.batch_log_interval
     log.info("TRAIN_DIAGNOSTICS pid=%d batch_log_interval=%d case_log_enabled=%d resources=%s",os.getpid(),batch_log_interval,a.case_log_enabled,resource_snapshot())
     for epoch in range(1,(1 if a.smoke else a.epochs)+1):
@@ -568,6 +578,7 @@ def main():
             row(run/"synapse_evaluation_timing.csv",{"epoch":epoch,"phase":"dice_only","seconds":val["seconds"]})
         select=selection_value(a.dataset,mode,loss,val)
         candidate=syn and a.top_n_enabled and admits(select,board,a.top_n,a.top_n_effective_threshold,mode)
+        full=None
         if candidate:
             log.info("SYNAPSE_TOPN_FULL_START epoch=%d metric=%s rank_value=%.10g",epoch,mode,select)
             full=evaluate(model,vl,a,criterion,full=True)
@@ -575,7 +586,7 @@ def main():
             log.info("SYNAPSE_TOPN_FULL_RESULT epoch=%d seconds=%.4f rank_dice=%.6f metrics=%s",epoch,full["seconds"],val["dice"],full)
             if full["hd95"] is None:
                 raise RuntimeError("Missing full Synapse HD95 for candidate")
-            name=topn_checkpoint_name(epoch,full["dice"],full["hd95"])
+            name=evaluated_checkpoint_name(epoch,full,smoke=bool(a.smoke))
             save_state(run/name,model.state_dict())
             entry={"epoch":epoch,"selection_metric":mode,"selection_value":select,"selection_split":split,"train_loss":loss,"dice":full["dice"],"hd95":full["hd95"],"iou":full["iou"],"assd_grid":full["assd_grid"],"checkpoint":name,"evaluation_split":"test_vol"}
             board,removed=insert(board,entry,a.top_n,mode)
@@ -597,9 +608,22 @@ def main():
             best=select
             best_epoch=epoch
             if best_dice_eligible(select,mode,a.best_dice_threshold):
-                save_state(run/"best.pth",model.state_dict())
+                if syn and not a.smoke:
+                    if full is None:
+                        full=evaluate(model,vl,a,criterion,full=True)
+                    name_best=evaluated_checkpoint_name(epoch,full,prefix="best")
+                else:
+                    name_best="best.pth"
+                save_state(run/name_best,model.state_dict())
+                previous_best=best_name
+                best_name=name_best
                 best_saved=True
-                atomic_json(run/"best.json",{"epoch":epoch,"selection_metric":mode,"selection_value":best,"selection_split":split,"direction":"min" if mode=="loss" else "max","train_loss":loss,"dice":report.get("dice") if report else None,"author_global_dice":report.get("author_global_dice") if report else None,"best_dice_threshold":a.best_dice_threshold})
+                best_record={"epoch":epoch,"selection_metric":mode,"selection_value":best,"selection_split":split,"direction":"min" if mode=="loss" else "max","train_loss":loss,"dice":report.get("dice") if report else None,"author_global_dice":report.get("author_global_dice") if report else None,"best_dice_threshold":a.best_dice_threshold}
+                if syn:
+                    best_record.update(checkpoint=best_name,full_metrics=full)
+                atomic_json(run/"best.json",best_record)
+                if syn and previous_best and previous_best!=best_name:
+                    (run/previous_best).unlink()
                 log.info("BEST updated epoch=%d metric=%s split=%s value=%.10g",epoch,mode,split,best)
             else:
                 log.info("BEST skipped epoch=%d dice_percent=%.6f threshold=%.6g (requires strictly greater; historical best updated)",epoch,100*best,a.best_dice_threshold)
@@ -611,15 +635,23 @@ def main():
     # Only save the final epoch once, after successful completion of the training loop.
     # This must precede loading best.pth, otherwise last.pth would contain the best epoch.
     if a.save_last == 1:
-        save_state(run/"last.pth",model.state_dict())
-        log.info("LAST checkpoint saved once: epoch=%d path=%s", epoch, run/"last.pth")
+        if a.dataset=="synapse" and not a.smoke:
+            if full is None:
+                full=evaluate(model,vl,a,criterion,full=True)
+            last_name=evaluated_checkpoint_name(epoch,full,prefix="last")
+        else:
+            last_name="last.pth"
+        save_state(run/last_name,model.state_dict())
+        if a.dataset=="synapse":
+            atomic_json(run/"last.json",dict(checkpoint=last_name,epoch=epoch,full_metrics=full))
+        log.info("LAST checkpoint saved once: epoch=%d path=%s", epoch, run/last_name)
     else:
         log.info("LAST checkpoint disabled: SAVE_LAST=0")
     # Synapse training and standalone testing are separate tasks.
     # Keep in-training monitoring and checkpoint selection unchanged.
     if a.dataset == "synapse":
         if best_saved:
-            log.info("TRAIN COMPLETE: Synapse final automatic test disabled; checkpoint=%s; use sh/start_test_synapse.sh for standalone testing", (run/"best.pth").resolve())
+            log.info("TRAIN COMPLETE: Synapse final automatic test disabled; checkpoint=%s; use sh/start_test_synapse.sh for standalone testing", (run/best_name).resolve())
         else:
             log.info("TRAIN COMPLETE: Synapse final automatic test disabled; no best.pth met the saving policy; see best_observed.json")
         return

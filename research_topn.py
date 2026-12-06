@@ -89,3 +89,17 @@ def topn_checkpoint_name(epoch, dice, hd95):
     if not valid_value(dice, "dice") or hd95 is None or not math.isfinite(hd95) or hd95 < 0:
         raise ValueError("Invalid checkpoint Dice or HD95")
     return f"epoch_{epoch:03d}_dice_{dice*100:.2f}_hd95_{hd95:.2f}.pth"
+
+
+SYNAPSE_ORGAN_SHORT = ("Aorta","GB","KL","KR","Liver","PC","SP","SM")
+
+def evaluated_checkpoint_name(epoch, full, prefix="epoch", smoke=False):
+    if not smoke and full["cases"] != 12:
+        raise ValueError("Expected all 12 Synapse test cases")
+    values = full["organ_dice"]
+    if len(values) != 8 or not all(valid_value(v, "dice") for v in values):
+        raise ValueError("Expected eight valid foreground Dice values")
+    base = topn_checkpoint_name(epoch, full["dice"], full["hd95"])[:-4]
+    if prefix != "epoch":
+        base = prefix + "_" + base
+    return base + "_" + "_".join(f"{n}{v*100:.2f}" for n,v in zip(SYNAPSE_ORGAN_SHORT,values)) + ".pth"

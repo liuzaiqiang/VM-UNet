@@ -10,7 +10,7 @@ class LastCheckpointPolicy(unittest.TestCase):
         def last_save(node):
             return [n for n in ast.walk(node) if isinstance(n,ast.Call)
                     and isinstance(n.func,ast.Name) and n.func.id=="save_state"
-                    and any(isinstance(c,ast.Constant) and c.value=="last.pth" for c in ast.walk(n))]
+                    and any(isinstance(c,ast.Name) and c.id=="last_name" for c in ast.walk(n))]
         self.assertEqual(len(last_save(main)),1)
         epoch_index=next(i for i,n in enumerate(main.body) if isinstance(n,ast.For)
                          and isinstance(n.target,ast.Name) and n.target.id=="epoch")

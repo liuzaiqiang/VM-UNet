@@ -13,7 +13,7 @@ class EpochValidationPolicy(unittest.TestCase):
         def calls(node, name):
             return [n for n in ast.walk(node) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == name]
         evals = calls(loop, "evaluate")
-        self.assertEqual(len(evals), 2)
+        self.assertEqual(len(evals), 3)
         # The assignment must be a direct loop child, not nested in an if.
         ev = next(n for n in loop.body if isinstance(n, ast.Assign) and n.value is evals[0])
         self.assertEqual(ast.dump(ev.value), ast.dump(ast.parse("evaluate(model,vl,a,criterion,full=False)", mode="eval").body))
