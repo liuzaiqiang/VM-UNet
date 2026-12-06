@@ -249,7 +249,8 @@ class Report:
         for row in groups:
             if row["size_group"]=="all":lines.append("DIAG_ORGAN "+" ".join("{}={}".format(k,v) for k,v in row.items()))
         lines.append("DIAG_OUTPUT {} paired_count={}".format(self.path,len(paired)))
-        logger=logging.getLogger(__name__)
+        (self.path/"diagnostics.log").write_text("\n".join(lines)+"\n",encoding="utf-8")
+        logger=logging.getLogger("vmunet")
         if logger.isEnabledFor(logging.INFO):logger.info("\n%s","\n".join(lines))
         else:print("\n".join(lines),flush=True)
 
@@ -260,7 +261,7 @@ def append_epoch(out,epoch,names,values,scope="validation"):
         w=csv.DictWriter(f,fieldnames=list(row))
         if f.tell()==0:w.writeheader()
         w.writerow(row)
-    logging.info("EPOCH_ORGAN_DICE %s",row)
+    logging.getLogger("vmunet").info("EPOCH_ORGAN_DICE %s",row)
 
 def pooled_author_metrics(p,g,counts):
     """Equivalent MedPy 0.5.2 nonempty DC/JC/HD95/pooled ASSD; keep legacy empties."""
