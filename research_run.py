@@ -319,6 +319,7 @@ def evaluate(model,loader,a,criterion,full=False,output=None):
     class_rows = {c:[] for c in range(9)} if detailed else None
     case_report, organ_report = [], []
     case_details = []
+    lesion_rows = []
     start=time.perf_counter()
     for i,item in enumerate(loader):
         if a.smoke and i>=a.max_eval_cases:
@@ -365,7 +366,9 @@ def evaluate(model,loader,a,criterion,full=False,output=None):
                         if iou is not None: ious.append(iou)
                         if assd is not None: assds.append(assd)
                 if detailed:
-                    detail={"dice":d,"hd95":h,"iou":iou,"assd_grid":assd}
+                    detail={"dice":d,"hd95":h,"iou":iou,"assd_grid":assd,
+                            "TP":tp,"TN":int(matrix.sum())-pcount-gcount+tp,
+                            "FP":pcount-tp,"FN":gcount-tp}
                     class_rows[c].append(detail)
                     if c != 0:
                         case_rows.append(detail)
@@ -373,7 +376,9 @@ def evaluate(model,loader,a,criterion,full=False,output=None):
                     case_details.append(dict(case=name,class_id=c,organ=label,**detail))
                 # 保持既有 per_sample.csv 的96行前景器官协议，背景明细仅在日志呈现。
                 if output and c != 0:
-                    row(output/"per_sample.csv",{"case":name,"organ":label,"dice_author":d,"hd95_author":h,"iou":iou,"assd_grid":assd})
+                    row(output/"per_sample.csv",{"case":name,"organ":label,"dice_author":d,"hd95_author":h,"iou":iou,"assd_grid":assd,
+                        "TP":int(matrix[c,c]),"TN":int(matrix.sum()-matrix[c,:].sum()-matrix[:,c].sum()+matrix[c,c]),
+                        "FP":int(matrix[c,:].sum()-matrix[c,c]),"FN":int(matrix[:,c].sum()-matrix[c,c])})
             if detailed:
                 summary=metric_means(case_rows)
                 case_report.append("SYNAPSE_CASE_METRICS index=%d case=%s foreground_classes=8 %s" % (i+1,name,format_metrics(summary)))
@@ -397,7 +402,9 @@ def evaluate(model,loader,a,criterion,full=False,output=None):
             d=2*tp/max(2*tp+fp+fn,1)
             scores.append(d)
             if output:
-                row(output/"per_sample.csv",{"image":n[0],"dice":d,"iou":tp/max(tp+fp+fn,1),"precision":tp/max(tp+fp,1),"recall":tp/max(tp+fn,1),"specificity":tn/max(tn+fp,1),"mae":float(np.abs(prob_orig-gt).mean()),"hd95_grid":float(metric.binary.hd95(pred,gt)) if pred.any() and gt.any() else None,"assd_grid":float(metric.binary.assd(pred,gt)) if pred.any() and gt.any() else None})
+                record={"image":n[0],"dice":d,"iou":tp/max(tp+fp+fn,1),"precision":tp/max(tp+fp,1),"recall":tp/max(tp+fn,1),"specificity":tn/max(tn+fp,1),"mae":float(np.abs(prob_orig-gt).mean()),"hd95_grid":float(metric.binary.hd95(pred,gt)) if pred.any() and gt.any() else None,"assd_grid":float(metric.binary.assd(pred,gt)) if pred.any() and gt.any() else None,"TP":tp,"TN":tn,"FP":fp,"FN":fn}
+                row(output/"per_sample.csv",record)
+                lesion_rows.append(record)
                 export(output/"predictions",n[0],im[0].numpy(),gt.astype(np.uint8),pred.astype(np.uint8),a,prob_orig)
     if not scores:
         raise RuntimeError("No evaluated samples")
@@ -413,6 +420,8 @@ def evaluate(model,loader,a,criterion,full=False,output=None):
         for c,label in enumerate(["background"]+CLASSES):
             items=class_rows[c]
             report_lines.append("SYNAPSE_CLASS_MEAN class_id=%d class=%s cases=%d iou_defined=%d assd_defined=%d %s" % (c,label,len(items),sum(r["iou"] is not None for r in items),sum(r["assd_grid"] is not None for r in items),format_metrics(metric_means(items))))
+        for key in ("TP", "TN", "FP", "FN"):
+            result[key] = sum(r[key] for c in range(1,9) for r in class_rows[c])
         report_lines.extend(["PART 4: OVERALL MEAN", "SYNAPSE_TEST_SUMMARY cases=%d foreground_classes=8 case_organ_pairs=%d iou_defined=%d assd_defined=%d %s seconds=%.4f" % (len(class_rows[1]),len(scores),len(ious),len(assds),format_metrics(result),result["seconds"]), "========== END SYNAPSE TEST METRICS REPORT =========="])
         result["case_class_metrics"] = case_details
         result["by_organ"] = {label:metric_means(class_rows[c]) for c,label in enumerate(["background"]+CLASSES)}
@@ -420,6 +429,15 @@ def evaluate(model,loader,a,criterion,full=False,output=None):
     if a.dataset!="synapse":
         tp,fp,fn,tn=map(int,counts)
         result.update(author_global_dice=2*tp/max(2*tp+fp+fn,1),author_global_iou=tp/max(tp+fp+fn,1),author_accuracy=(tp+tn)/max(tp+tn+fp+fn,1))
+    if output and lesion_rows:
+        result["original_grid_confusion"] = {key:sum(r[key] for r in lesion_rows) for key in ("TP","TN","FP","FN")}
+        result["resized_grid_confusion"] = dict(TP=tp,TN=tn,FP=fp,FN=fn)
+        lines = ["========== LESION TEST METRICS (original image grid) =========="]
+        for record in lesion_rows:
+            lines.append("CASE_TARGET target=lesion " + " ".join(f"{k}={v}" for k,v in record.items()))
+        lines.append("LESION_TOTAL " + " ".join(f"{k}={v}" for k,v in result["original_grid_confusion"].items()))
+        lines.append("RESIZED_GRID_TOTAL " + " ".join(f"{k}={v}" for k,v in result["resized_grid_confusion"].items()))
+        logging.getLogger("vmunet").info("\n%s", "\n".join(lines))
     if output:
         atomic_json(output/"metrics.json",result)
     return result

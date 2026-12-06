@@ -10,6 +10,9 @@ def metric_means(rows):
     for key in METRICS:
         values = [row[key] for row in rows if row[key] is not None]
         result[key] = fsum(values) / len(values) if values else None
+    for key in ('TP', 'TN', 'FP', 'FN'):
+        if rows and all(key in row for row in rows):
+            result[key] = sum(int(row[key]) for row in rows)
     return result
 
 
@@ -25,4 +28,5 @@ def format_metrics(row):
 
     return (f"dice={value('dice')} dice_percent={percent('dice')} "
             f"hd95_grid={value('hd95')} iou={value('iou')} "
-            f"iou_percent={percent('iou')} assd_grid={value('assd_grid')}")
+            f"iou_percent={percent('iou')} assd_grid={value('assd_grid')}") + ''.join(
+                f" {key}={row[key]}" for key in ('TP', 'TN', 'FP', 'FN') if key in row)
