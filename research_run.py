@@ -35,7 +35,7 @@ from datasets.dataset import Synapse_dataset, RandomGenerator
 from models.vmunet.vmunet import VMUNet
 import utils
 
-from research_synapse_visualization import CLASSES, COLOR_NAMES, save_emcad_slice
+from research_synapse_visualization import CLASSES, COLOR_NAMES, save_emcad_slice, check_synapse_png
 
 def resource_snapshot():
     """Diagnostic only: Linux RSS and PyTorch allocator values, no CUDA synchronization."""
@@ -285,7 +285,11 @@ def export(p, name, image, gt, pred, a, probability=None):
         # 避免与 EMCAD 染色图混淆。无需再输出第二套自定义染色图。
         raw_dir = p / "raw_png"
         raw_dir.mkdir(exist_ok=True, parents=True)
+        if a.case_log_enabled:
+            logging.getLogger("vmunet").info("SYNAPSE_PNG_START case=%s slices=%d",name,len(gt))
         for i in range(len(gt)):
+            if a.case_log_enabled and i and i%25==0:
+                logging.getLogger("vmunet").info("SYNAPSE_PNG_PROGRESS case=%s slices=%d/%d",name,i,len(gt))
             save_emcad_slice(p, name, i, image[i], gt[i], pred[i])
             export_png(raw_dir, f"{name}_{i:04d}", image[i], gt[i], pred[i],
                        COLOR_NAMES, include_overlay=False)
@@ -462,6 +466,9 @@ def main():
     run=reserve(a)
     logging.basicConfig(level=logging.INFO,format="%(asctime)s %(message)s",handlers=[logging.FileHandler(run/"run.log",encoding="utf-8"),logging.StreamHandler()])
     log=logging.getLogger("vmunet")
+    if a.dataset=="synapse" and a.mode!="train" and a.save_png:
+        check_synapse_png()
+        log.info("SYNAPSE_PNG_PREFLIGHT PASS")
     (run/"run.pid").write_text(str(os.getpid())+"\n")
     tr,va,te,metadata=datasets(a)
     for k,v in getattr(a,"saved_split_hashes",{}).items():

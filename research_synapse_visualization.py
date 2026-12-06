@@ -40,6 +40,21 @@ def save_emcad_slice(output, case, index, image, gt, pred):
             plt.close(fig)
 
 
+def check_synapse_png():
+    """Exercise the real renderer before any expensive volume inference."""
+    from tempfile import TemporaryDirectory
+    image = np.linspace(0, 1, 64, dtype=np.float32).reshape(8, 8)
+    labels = np.arange(64, dtype=np.uint8).reshape(8, 8) % 9
+    try:
+        with TemporaryDirectory() as directory:
+            save_emcad_slice(directory, "preflight", 0, image, labels, labels)
+            for kind in ("gt", "pred"):
+                if not (Path(directory) / f"preflight_0_{kind}.png").is_file():
+                    raise RuntimeError("Expected PNG was not created")
+    except Exception as exc:
+        raise RuntimeError("Synapse PNG preflight failed; verify segmentation-mask-overlay and Matplotlib in the selected environment, or explicitly use SAVE_PNG=0") from exc
+
+
 def main():
     parser = argparse.ArgumentParser(description="从 Synapse 病例 NPZ 重绘 EMCAD 风格叠加图（CPU）")
     parser.add_argument("source", type=Path, help="病例 .npz 或包含病例 .npz 的 predictions 目录")
