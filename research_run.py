@@ -252,7 +252,7 @@ def author_dice(p,g):
         return float(metric.binary.dc(p,g))
     return float(p.any() and not g.any())
 
-def volume_prediction(model,image,size):
+def volume_prediction(model,image,size,confidence=None,gt=None):
     pred=np.zeros(image.shape,dtype=np.uint8)
     for i,im in enumerate(image):
         h,w=im.shape
@@ -260,6 +260,10 @@ def volume_prediction(model,image,size):
         logits=model(torch.from_numpy(x.copy()).float()[None,None].cuda())
         out=logits.argmax(1)[0].cpu().numpy()
         pred[i]=zoom(out,(h/size,w/size),order=0) if (h,w)!=(size,size) else out
+        if confidence is not None:
+            conf=logits.softmax(1).amax(1)[0].cpu().numpy()
+            if (h,w)!=(size,size):conf=zoom(conf,(h/size,w/size),order=0)
+            confidence.add(pred[i],gt[i],conf)
     return pred
 
 def overlay(im, mask, palette):
@@ -320,6 +324,9 @@ def evaluate(model,loader,a,criterion,full=False,output=None):
     case_report, organ_report = [], []
     case_details = []
     lesion_rows = []
+    from research_diagnostics import Report, Confidence, surface_bundle
+    dataset_name={"synapse":"Synapse","isic17":"ISIC2017","isic18":"ISIC2018"}[a.dataset]
+    research=Report(output,dataset_name,["background"]+(list(CLASSES) if a.dataset=="synapse" else ["lesion"])) if output is not None and full else None
     start=time.perf_counter()
     for i,item in enumerate(loader):
         if a.smoke and i>=a.max_eval_cases:
@@ -335,8 +342,11 @@ def evaluate(model,loader,a,criterion,full=False,output=None):
             if a.case_log_enabled:
                 case_start=time.perf_counter()
                 evlog.info("SYNAPSE_CASE_START index=%d name=%s full=%s shape=%s resources=%s",i+1,name,full,im.shape,resource_snapshot())
-            pred=volume_prediction(model,im,a.img_size)
-            matrix=case_counts(pred,gt)
+            confidence=Confidence(9) if research is not None else None
+            pred=volume_prediction(model,im,a.img_size,confidence,gt) if research is not None else volume_prediction(model,im,a.img_size)
+            slice_matrices=[] if research is not None else None
+            matrix=case_counts(pred,gt,slice_out=slice_matrices) if research is not None else case_counts(pred,gt)
+            diag_rows=[]
             case=[]
             case_rows=[]
             labels = ["background"]+CLASSES if detailed else CLASSES
@@ -345,6 +355,7 @@ def evaluate(model,loader,a,criterion,full=False,output=None):
                 if c != 0:
                     case.append(d)
                 h=iou=assd=None
+                surface_extra={}
                 if full:
                     pcount=int(matrix[c,:].sum())
                     gcount=int(matrix[:,c].sum())
@@ -356,15 +367,26 @@ def evaluate(model,loader,a,criterion,full=False,output=None):
                     if pcount and gcount:
                         if a.case_log_enabled:
                             evlog.info("SYNAPSE_DISTANCE_START case=%s organ=%s",name,label)
-                        pp,gg=crop_pair(pred==c,gt==c)
-                        h=float(metric.binary.hd95(pp,gg))
-                        assd=float(metric.binary.assd(pp,gg))
-                        del pp,gg
+                        if research is not None and c!=0:
+                            da,db,surface_extra=surface_bundle(pred==c,gt==c)
+                            h=surface_extra["hd95_grid"]
+                            assd=float(np.concatenate([da,db]).mean())
+                            del da,db
+                        else:
+                            pp,gg=crop_pair(pred==c,gt==c)
+                            h=float(metric.binary.hd95(pp,gg))
+                            assd=float(metric.binary.assd(pp,gg))
+                            del pp,gg
+                        # The original distance path is now inside the conditional above.
+                        # No second surface computation.
+                        # Temporary masks have already been released.
                     # 背景仅作附加诊断；绝不纳入原作者8前景类的全局统计。
                     if c != 0:
                         hd.append(h)
                         if iou is not None: ious.append(iou)
                         if assd is not None: assds.append(assd)
+                if research is not None and c!=0:
+                    diag_rows.append(dict(dice=d,hd95=h,surface_diagnostics=surface_extra))
                 if detailed:
                     detail={"dice":d,"hd95":h,"iou":iou,"assd_grid":assd,
                             "TP":tp,"TN":int(matrix.sum())-pcount-gcount+tp,
@@ -382,6 +404,7 @@ def evaluate(model,loader,a,criterion,full=False,output=None):
             if detailed:
                 summary=metric_means(case_rows)
                 case_report.append("SYNAPSE_CASE_METRICS index=%d case=%s foreground_classes=8 %s" % (i+1,name,format_metrics(summary)))
+            if research is not None:research.add_case(name,pred,gt,diag_rows,(matrix.T,np.stack(slice_matrices)),confidence)
             scores.extend(case)
             if output:
                 export(output/"predictions",name,im,gt,pred,a)
@@ -402,18 +425,29 @@ def evaluate(model,loader,a,criterion,full=False,output=None):
             d=2*tp/max(2*tp+fp+fn,1)
             scores.append(d)
             if output:
-                record={"image":n[0],"dice":d,"iou":tp/max(tp+fp+fn,1),"precision":tp/max(tp+fp,1),"recall":tp/max(tp+fn,1),"specificity":tn/max(tn+fp,1),"mae":float(np.abs(prob_orig-gt).mean()),"hd95_grid":float(metric.binary.hd95(pred,gt)) if pred.any() and gt.any() else None,"assd_grid":float(metric.binary.assd(pred,gt)) if pred.any() and gt.any() else None,"TP":tp,"TN":tn,"FP":fp,"FN":fn}
+                bundle=surface_bundle(pred,gt) if research is not None else None
+                if research is not None:
+                    hd95_value=bundle[2]["hd95_grid"] if bundle else None
+                    assd_value=float(np.concatenate(bundle[:2]).mean()) if bundle else None
+                else:
+                    hd95_value=float(metric.binary.hd95(pred,gt)) if pred.any() and gt.any() else None
+                    assd_value=float(metric.binary.assd(pred,gt)) if pred.any() and gt.any() else None
+                record={"image":n[0],"dice":d,"iou":tp/max(tp+fp+fn,1),"precision":tp/max(tp+fp,1),"recall":tp/max(tp+fn,1),"specificity":tn/max(tn+fp,1),"mae":float(np.abs(prob_orig-gt).mean()),"hd95_grid":hd95_value,"assd_grid":assd_value,"TP":tp,"TN":tn,"FP":fp,"FN":fn}
+                if research is not None:
+                    confidence=Confidence(2)
+                    confidence.add(pred,gt,np.where(pred,prob_orig,1-prob_orig))
+                    research.add_case(n[0],pred,gt,[dict(dice=d,hd95=hd95_value,surface_diagnostics=bundle[2] if bundle else {})],(np.array([[tn,fp],[fn,tp]],dtype=np.int64),None),confidence)
                 row(output/"per_sample.csv",record)
                 lesion_rows.append(record)
                 export(output/"predictions",n[0],im[0].numpy(),gt.astype(np.uint8),pred.astype(np.uint8),a,prob_orig)
     if not scores:
         raise RuntimeError("No evaluated samples")
     result={"dice":float(np.mean(scores)),"hd95":float(np.mean(hd)) if hd else None,"loss":float(np.mean(losses)) if losses else None,"seconds":time.perf_counter()-start}
-    if a.dataset=="synapse" and full:
+    if a.dataset=="synapse":
         if len(scores)%8:
             raise RuntimeError("Incomplete foreground Dice rows")
         result.update(cases=len(scores)//8,organ_dice=np.asarray(scores,dtype=float).reshape(-1,8).mean(axis=0).tolist())
-        result.update(iou=float(np.mean(ious)) if ious else None,assd_grid=float(np.mean(assds)) if assds else None,iou_defined_count=len(ious),assd_defined_count=len(assds))
+        if full:result.update(iou=float(np.mean(ious)) if ious else None,assd_grid=float(np.mean(assds)) if assds else None,iou_defined_count=len(ious),assd_defined_count=len(assds))
     if detailed:
         evlog=logging.getLogger("vmunet")
         report_lines = ["========== SYNAPSE TEST METRICS REPORT (background excluded from foreground mean; distances in grid units) ==========", "PART 1: PER CASE MEAN", *case_report, "PART 2: PER CASE PER ORGAN", *organ_report, "PART 3: PER ORGAN MEAN"]
@@ -440,6 +474,7 @@ def evaluate(model,loader,a,criterion,full=False,output=None):
         logging.getLogger("vmunet").info("\n%s", "\n".join(lines))
     if output:
         atomic_json(output/"metrics.json",result)
+        if research is not None:research.finish()
     return result
 
 def load_author_pretrain(model,path,log):
@@ -598,6 +633,11 @@ def main():
         if syn:
             log.info("SYNAPSE_DICE_START epoch=%d cases=%d",epoch,min(len(vl),a.max_eval_cases) if a.smoke else len(vl))
         val=evaluate(model,vl,a,criterion,full=False)
+        from research_diagnostics import append_epoch
+        if syn:
+            append_epoch(run,epoch,CLASSES,val["organ_dice"],scope=split)
+        else:
+            append_epoch(run,epoch,["lesion_original_macro","lesion_author_global"],[val["dice"],val["author_global_dice"]],scope=split)
         if syn:
             log.info("SYNAPSE_DICE_RESULT epoch=%d dice=%.6f dice_percent=%.4f seconds=%.4f",epoch,val["dice"],100*val["dice"],val["seconds"])
             row(run/"synapse_evaluation_timing.csv",{"epoch":epoch,"phase":"dice_only","seconds":val["seconds"]})

@@ -2,7 +2,7 @@
 import numpy as np
 
 
-def case_counts(pred, gt, classes=9):
+def case_counts(pred, gt, classes=9, slice_out=None):
     """Accumulate the full 3-D confusion matrix a slice at a time."""
     if pred.ndim != 3 or pred.shape != gt.shape:
         raise ValueError("Invalid Synapse volume shape")
@@ -12,7 +12,9 @@ def case_counts(pred, gt, classes=9):
         if not np.isin(g, valid).all() or not np.isin(p, valid).all():
             raise ValueError("Invalid Synapse volume labels")
         joint = p.astype(np.int64) * classes + g.astype(np.int64)
-        counts += np.bincount(joint.ravel(), minlength=classes * classes).reshape(classes, classes)
+        current=np.bincount(joint.ravel(), minlength=classes * classes).reshape(classes, classes)
+        counts += current
+        if slice_out is not None:slice_out.append(current.T)
     return counts
 
 
