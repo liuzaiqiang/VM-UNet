@@ -10,7 +10,7 @@ dataset="$1"; shift
 case "$dataset" in synapse|isic17|isic18) ;; *) exit 2;; esac
 for seed in "$@"; do [[ "$seed" =~ ^[0-9]+$ ]] || exit 2; done
 mkdir -p logs
-if [[ "${QUEUE_CHILD:-0}" != 1 ]]; then
+if [[ "${QUEUE_CHILD:-0}" != 1 && "${FOREGROUND:-0}" != 1 ]]; then
   log="logs/queue_${dataset}_$(date +%Y%m%d_%H%M%S)_$$.log"
   QUEUE_CHILD=1 nohup bash "$SCRIPT_DIR/run_seed_queue.sh" "$dataset" "$@" >"$log" 2>&1 </dev/null &
   echo "$!" >"${log%.log}.pid"

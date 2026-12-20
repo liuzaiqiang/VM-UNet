@@ -25,3 +25,13 @@ class AuthorISIC(unittest.TestCase):
     def test_overlap_and_default(self):
         with self.assertRaises(ValueError): assert_disjoint(["a"],["a"])
         self.assertEqual(author_isic_root(Path("/data"),"isic17"),Path("/data/isic/vmunet/ISIC2017"))
+
+    def test_author_directory_aliases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            short=root/"isic17"; short.mkdir()
+            self.assertEqual(author_isic_root(root,"isic17"),short)
+            long=root/"isic2017"; long.mkdir()
+            with self.assertRaises(ValueError): author_isic_root(root,"isic17")
+            canonical=root/"isic/vmunet/ISIC2017"; canonical.mkdir(parents=True)
+            self.assertEqual(author_isic_root(root,"isic17"),canonical)

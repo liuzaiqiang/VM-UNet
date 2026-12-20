@@ -5,6 +5,7 @@ ISIC 读取作者提供的预划分 train/val（约7:3）；验证及最终测�
 import argparse
 import csv
 import hashlib
+import gc
 import json
 import logging
 import os
@@ -136,8 +137,8 @@ def resolve(a):
         if saved.get("smoke") and not a.smoke:
             raise ValueError("Smoke checkpoint requires --smoke 1; never use it for formal results")
     validate_best_dice_threshold(a.best_dice_threshold)
-    a.img_size = a.img_size or (224 if syn else 256)
-    a.t_max = a.t_max or (100 if syn else 50)
+    a.img_size = (224 if syn else 256) if a.img_size is None else a.img_size
+    a.t_max = (100 if syn else 50) if a.t_max is None else a.t_max
     if a.img_size < 32 or a.img_size % 32 or a.batch_size < 1 or a.epochs < 1 or a.t_max < 1 or a.num_workers < 0:
         raise ValueError("Invalid image size (must be multiple of 32), batch, epoch, T_max or workers")
     for k in ("amp", "save_last", "top_n_enabled", "smoke", "save_png", "save_probability", "pretrain"):
@@ -163,9 +164,16 @@ def resolve(a):
     a.data_root = a.data_root.expanduser().resolve()
     a.root_path = a.root_path or a.data_root/"Synapse/train_npz"
     a.volume_path = a.volume_path or a.data_root/"Synapse/test_vol_h5"
-    a.list_dir = a.list_dir or a.data_root/"Synapse/lists/lists_Synapse"
+    if a.list_dir is None:
+        # Author config uses lists_Synapse; official README also shows list_Synapse.
+        primary = a.data_root/"Synapse/lists/lists_Synapse"
+        alternate = a.data_root/"Synapse/lists/list_Synapse"
+        a.list_dir = alternate if not primary.is_dir() and alternate.is_dir() else primary
     if not syn:
         a.isic_root = (a.isic_root or author_isic_root(a.data_root,a.dataset)).expanduser().resolve()
+    a.png_gc_interval = int(os.environ.get("PNG_GC_INTERVAL", "25"))
+    if a.png_gc_interval < 0:
+        raise ValueError("PNG_GC_INTERVAL must be >= 0")
     if a.mode == "train" and a.pretrain and not a.pretrained_weight.is_file():
         raise FileNotFoundError(f"Missing VMamba-S checkpoint: {a.pretrained_weight}")
     return a
@@ -243,8 +251,15 @@ def datasets(a):
         return synapse_data(a)
     tr,va=(ISIC(a,s) for s in ("train","val"))
     assert_disjoint(tr.ids,va.ids)
+    # Paper IV-A specifies counts; counts alone cannot establish archive identity.
+    expected={"isic17":(1500,650),"isic18":(1886,808)}[a.dataset]
+    count_match=(len(tr),len(va))==expected
+    if not count_match:
+        logging.getLogger("vmunet").warning(
+            "ISIC split count differs from paper: actual=%s expected=%s; do not claim exact author split",
+            (len(tr),len(va)),expected)
     # 原作者没有独立 test 文件夹；最终测试必须使用完全相同的 val。
-    return tr,va,va,{"protocol":AUTHOR_PROTOCOL,"isic_train_sha256":pair_digest(tr.ids,tr.samples),"isic_val_sha256":pair_digest(va.ids,va.samples),"validation_split":"val","test_split":"val","validation_test_shared":True,"independent_test":False,"split_source":"author_prepartitioned_archive_user_supplied"}
+    return tr,va,va,{"paper_train_count":expected[0],"paper_test_count":expected[1],"paper_split_count_match":count_match,"protocol":AUTHOR_PROTOCOL,"isic_train_sha256":pair_digest(tr.ids,tr.samples),"isic_val_sha256":pair_digest(va.ids,va.samples),"validation_split":"val","test_split":"val","validation_test_shared":True,"independent_test":False,"split_source":"author_prepartitioned_archive_user_supplied"}
 
 def author_dice(p,g):
     # 严格保留原作者空掩膜约定，包括 pred非空/GT空返回1。
@@ -297,6 +312,12 @@ def export(p, name, image, gt, pred, a, probability=None):
             save_emcad_slice(p, name, i, image[i], gt[i], pred[i])
             export_png(raw_dir, f"{name}_{i:04d}", image[i], gt[i], pred[i],
                        COLOR_NAMES, include_overlay=False)
+            # Matplotlib figure/artist reference cycles can accumulate over thousands
+            # of slices. Bounded collection does not touch predictions or metric logic.
+            if a.png_gc_interval and (i+1)%a.png_gc_interval==0:
+                gc.collect()
+        if a.png_gc_interval:
+            gc.collect()
     else:
         export_png(p,name,image,gt,pred,["red"])
 
@@ -308,11 +329,13 @@ def export_png(p,name,image,gt,pred,palette,include_overlay=True):
     for key,arr in arrays:
         if arr.dtype==bool:
             arr=arr.astype(np.uint8)*255
-        Image.fromarray(arr.astype(np.uint8)).save(p/(name+"_"+key+".png"))
+        with Image.fromarray(arr.astype(np.uint8)) as png:
+            png.save(p/(name+"_"+key+".png"))
     im=image
     if im.ndim==2:
         im=(im-im.min())/max(float(im.max()-im.min()),1e-8)*255
-    Image.fromarray(im.astype(np.uint8)).save(p/(name+"_image.png"))
+    with Image.fromarray(im.astype(np.uint8)) as png:
+        png.save(p/(name+"_image.png"))
 
 @torch.no_grad()
 def evaluate(model,loader,a,criterion,full=False,output=None):
@@ -462,7 +485,7 @@ def evaluate(model,loader,a,criterion,full=False,output=None):
         evlog.info("\n%s", "\n".join(report_lines))
     if a.dataset!="synapse":
         tp,fp,fn,tn=map(int,counts)
-        result.update(author_global_dice=2*tp/max(2*tp+fp+fn,1),author_global_iou=tp/max(tp+fp+fn,1),author_accuracy=(tp+tn)/max(tp+tn+fp+fn,1))
+        result.update(author_global_dice=2*tp/max(2*tp+fp+fn,1),author_global_iou=tp/max(tp+fp+fn,1),author_accuracy=(tp+tn)/max(tp+tn+fp+fn,1),author_sensitivity=tp/(tp+fn) if tp+fn else None,author_specificity=tn/(tn+fp) if tn+fp else None)
     if output and lesion_rows:
         result["original_grid_confusion"] = {key:sum(r[key] for r in lesion_rows) for key in ("TP","TN","FP","FN")}
         result["resized_grid_confusion"] = dict(TP=tp,TN=tn,FP=fp,FN=fn)
@@ -662,7 +685,7 @@ def main():
             log.info("TOPN metric=%s direction=%s entry=%s",mode,"min" if mode=="loss" else "max",entry)
         # 每轮常规 Dice 耗时及指标独立于 TopN 全指标耗时；其余列保留原 CSV 格式。
         report=val
-        fields=("dice","hd95","loss","seconds","iou","assd_grid","iou_defined_count","assd_defined_count","author_global_dice","author_global_iou","author_accuracy")
+        fields=("dice","hd95","loss","seconds","iou","assd_grid","iou_defined_count","assd_defined_count","author_global_dice","author_global_iou","author_accuracy","author_sensitivity","author_specificity")
         row(run/"validation_history.csv",{"epoch":epoch,"split":"test_vol" if syn else "val",**{k:report.get(k) for k in fields}})
         # Synapse 已通过 SYNAPSE_DICE_RESULT 记录本轮 Dice 与耗时，避免重复 EVAL。
         # ISIC 没有专用 Dice 日志，仍保留完整 EVAL。

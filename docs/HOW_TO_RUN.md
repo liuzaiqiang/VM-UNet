@@ -40,3 +40,7 @@ Synapse TopN 权重统一命名为 epoch_210_dice_84.23_hd95_18.45.pth（示例�
 
 ### 训练突然中断诊断
 正式训练默认 BATCH_LOG_INTERVAL=0、CASE_LOG_ENABLED=0，不输出逐 batch/病例的 START/DONE、逐器官距离 START，也不执行这些细粒度计时及资源采样；保留每轮训练时间、Loss、LR、Dice 评价时间、TopN 完整评价、Best/Selection、CSV 和权重保存日志。Synapse 不再重复输出 EVAL，ISIC 保留 EVAL。独立测试/验证默认 CASE_LOG_ENABLED=1，仍显示病例进度；显式设0可关闭。故障排查时可用 BATCH_LOG_INTERVAL=1 CASE_LOG_ENABLED=1 bash sh/start_train_synapse.sh 恢复详细诊断，BATCH_LOG_INTERVAL=20 每20个 batch 记录一次（含 iter=0）。每轮不再重置或查询峰值显存，train_history.csv 不再包含 peak_mib。按需诊断的 resources 仍包含 Linux 进程 RSS 和 PyTorch allocated/reserved/peak_reserved（peak_reserved 为进程内累计峰值，不是每轮峰值；也不是整个显卡或服务器的总资源）。两个诊断参数写入 config.json。每个启动日志旁的 .pid 为实际 Python PID，.supervisor.pid 为监控进程，.exit 为已退出的状态码（137 可能 SIGKILL、139 可能 SIGSEGV、134 可能 SIGABRT；不能仅凭状态码判断 OOM）。队列仍按顺序等待；默认失败即停。若监控进程本身也被强杀，.exit 可能缺失。检查 journalctl -k、nvidia-smi 和实际进程状态，勿自动重启掩盖故障。
+
+## 2026-12-20 原版完整基线复核
+
+见 [BASELINE_AUDIT_20261220.md](BASELINE_AUDIT_20261220.md)。可运行 `bash sh/smoke_all_datasets.sh` 在真实 GPU 上逐个完成六入口短跑；支持 ISIC17_ROOT、ISIC18_ROOT、SMOKE_OUTPUT_ROOT、所有共用环境和数据路径覆盖。正常运行的默认 batch=8；作者默认=32。切勿将 smoke 指标用于论文。

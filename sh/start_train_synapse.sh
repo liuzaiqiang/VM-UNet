@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # synapse train：所有公共参数在 _launch.sh 中集中解释；可用环境变量或 CLI 覆盖。
-# SEED=42 BATCH_SIZE=32 MAX_EPOCHS=300 BASE_LR=0.001 为作者代码默认。
+# 作者默认 BATCH_SIZE=32；本工程默认 8（显存适配），可显式 BATCH_SIZE=32 恢复。
+# SEED=42 MAX_EPOCHS=300 BASE_LR=0.001 为作者代码默认。
 # IMG_SIZE/T_MAX 不设置时按数据集采用作者代码值；Synapse 224/100，ISIC 256/50。
 # 最后一轮权重保存开关：0=完全不保存 last.pth；1=所有训练轮次正常结束后，仅保存一次最后一轮模型权重。
 # 不影响 best.pth 或 TopN；队列中每个 seed 独立执行本规则。可用外部 SAVE_LAST=0/1 覆盖。

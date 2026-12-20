@@ -3,6 +3,7 @@
 可独立从已保存的病例 NPZ 重新绘图，无须加载模型、CUDA 或重新测试。
 """
 import argparse
+import gc
 from pathlib import Path
 
 import numpy as np
@@ -37,7 +38,11 @@ def save_emcad_slice(output, case, index, image, gt, pred):
             fig.savefig(output / f"{case}_{index}_{kind}.png",
                         bbox_inches="tight", dpi=300)
         finally:
-            plt.close(fig)
+            try:
+                fig.clear()
+            finally:
+                plt.close(fig)
+        del fig, masks
 
 
 def check_synapse_png():
@@ -72,10 +77,14 @@ def main():
         if image.ndim != 3 or image.shape != gt.shape or image.shape != pred.shape:
             raise ValueError(f"不是有效的 Synapse 三维病例: {path}")
         indices = args.slice_index if args.slice_index is not None else range(len(gt))
-        for index in indices:
+        for count,index in enumerate(indices,1):
             if not 0 <= index < len(gt):
                 raise ValueError(f"切片越界: {path.name} index={index}, depth={len(gt)}")
             save_emcad_slice(output, path.stem, index, image[index], gt[index], pred[index])
+            if count % 25 == 0:
+                gc.collect()
+        del image, gt, pred
+        gc.collect()
         print(f"[VIS] {path.stem} -> {output}", flush=True)
 
 

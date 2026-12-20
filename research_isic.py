@@ -6,7 +6,17 @@ AUTHOR_PROTOCOL = "vmunet_author_train_val_shared_test"
 
 def author_isic_root(data_root, dataset):
     names = {"isic17": "ISIC2017", "isic18": "ISIC2018"}
-    return Path(data_root) / "isic" / "vmunet" / names[dataset]
+    root = Path(data_root)
+    canonical = root / "isic" / "vmunet" / names[dataset]
+    # The author's README uses isic17/isic18; config uses isic2017/isic2018.
+    # Prefer the existing project convention and never silently use EMCAD target.
+    if canonical.is_dir():
+        return canonical
+    candidates = [root / names[dataset].lower(), root / dataset]
+    existing = [p for p in candidates if p.is_dir()]
+    if len(existing) > 1:
+        raise ValueError("Ambiguous author ISIC paths; set ISIC_ROOT explicitly")
+    return existing[0] if existing else canonical
 
 def load_author_pairs(root, split):
     root=Path(root)

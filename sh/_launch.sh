@@ -48,14 +48,19 @@ args=("$MODE" "$DATASET" --seed "${SEED:-42}" --batch-size "${BATCH_SIZE:-8}" --
 
 
 # 默认路径由 Python 解析上四级；显式环境变量仅在用户设置后覆盖。
-for pair in BEST_DICE_THRESHOLD:best-dice-threshold TOP_N_THRESHOLD:top-n-threshold TOP_N_LOSS_THRESHOLD:top-n-loss-threshold IMG_SIZE:img-size T_MAX:t-max DATA_ROOT:data-root PRETRAINED_WEIGHT:pretrained-weight OUTPUT_ROOT:output-root CHECKPOINT:checkpoint ISIC_ROOT:isic-root ROOT_PATH:root-path VOLUME_PATH:volume-path LIST_DIR:list-dir; do
+for pair in BEST_DICE_THRESHOLD:best-dice-threshold TOP_N_THRESHOLD:top-n-threshold TOP_N_LOSS_THRESHOLD:top-n-loss-threshold IMG_SIZE:img-size T_MAX:t-max DATA_ROOT:data-root PRETRAINED_WEIGHT:pretrained-weight OUTPUT_ROOT:output-root CHECKPOINT:checkpoint ISIC_ROOT:isic-root ROOT_PATH:root-path VOLUME_PATH:volume-path LIST_DIR:list-dir RUN_DIR:run-dir; do
   key="${pair%%:*}"; flag="${pair#*:}"
   if [[ -n "${!key:-}" ]]; then args+=("--$flag" "${!key}"); fi
 done
+# Resolve interpreter before nohup; capture a missing Python before launching a job.
+command -v python >/dev/null 2>&1 || { echo "[ERROR] Python not found" >&2; exit 2; }
+case "${FOREGROUND:-0}" in 0|1) ;; *) echo "[ERROR] FOREGROUND must be 0 or 1" >&2; exit 2;; esac
 mkdir -p logs
 stamp="$(date +%Y%m%d_%H%M%S)_$$"
 log="logs/${MODE}_${DATASET}_seed${SEED:-42}_${stamp}.log"
-echo "[START] python -u research_run.py ${args[*]} $*; log=$log GPU=$CUDA_VISIBLE_DEVICES"
+printf '[START] GPU=%s LOG=%s COMMAND=' "$CUDA_VISIBLE_DEVICES" "$log"
+printf '%q ' python -u -X faulthandler research_run.py "${args[@]}" "$@"
+printf '\n'
 # The supervisor records the real Python PID and exit status even for native crashes.
 if [[ "${FOREGROUND:-0}" == 1 ]]; then
   exec bash sh/_run_logged.sh "$log" python -u -X faulthandler research_run.py "${args[@]}" "$@"
