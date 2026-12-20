@@ -52,6 +52,18 @@ for pair in BEST_DICE_THRESHOLD:best-dice-threshold TOP_N_THRESHOLD:top-n-thresh
   key="${pair%%:*}"; flag="${pair#*:}"
   if [[ -n "${!key:-}" ]]; then args+=("--$flag" "${!key}"); fi
 done
+# 研究模块的参数仅在显式设置时传递；测试默认从 config.json 恢复结构。
+for key in use_module1 use_module2; do
+  if [[ -n "${!key:-}" && "${!key}" != 0 && "${!key}" != 1 ]]; then
+    echo "[ERROR] $key must be 0 or 1" >&2; exit 2
+  fi
+  if [[ -n "${!key:-}" ]]; then args+=("--$key" "${!key}"); fi
+done
+for pair in MODULE1_GAIN:module1-gain MODULE2_GAIN:module2-gain MODULE1_WINDOW:module1-window MODULE2_WINDOW:module2-window MODULE1_TEMPERATURE:module1-temperature MODULE2_TEMPERATURE:module2-temperature; do
+  key="${pair%%:*}"; flag="${pair#*:}"
+  if [[ -n "${!key:-}" ]]; then args+=("--$flag" "${!key}"); fi
+done
+[[ -f research_run.py && -f models/vmunet/research_261220/factory.py ]] || { echo "[ERROR] Missing research entrypoint" >&2; exit 2; }
 # Resolve interpreter before nohup; capture a missing Python before launching a job.
 command -v python >/dev/null 2>&1 || { echo "[ERROR] Python not found" >&2; exit 2; }
 case "${FOREGROUND:-0}" in 0|1) ;; *) echo "[ERROR] FOREGROUND must be 0 or 1" >&2; exit 2;; esac
