@@ -33,7 +33,8 @@ from research_best import validate_best_dice_threshold, best_dice_eligible
 from research_synapse_report import metric_means, format_metrics
 from research_isic import AUTHOR_PROTOCOL, author_isic_root, load_author_pairs, pair_digest, assert_disjoint
 from datasets.dataset import Synapse_dataset, RandomGenerator
-from models.vmunet.vmunet import VMUNet
+from models.vmunet.research_261220.factory import build_model
+from models.vmunet.research_261220.identity import DESIGN_ID
 import utils
 
 from research_synapse_visualization import CLASSES, COLOR_NAMES, save_emcad_slice, check_synapse_png
@@ -104,10 +105,34 @@ def arg_parser():
         ("isic-root", Path, None), ("root-path", Path, None), ("volume-path", Path, None),
         ("list-dir", Path, None), ("run-dir", Path, None)]:
         p.add_argument("--"+name, type=typ, default=default)
+    for i in (1,2):
+        p.add_argument(f"--use_module{i}", f"--use-module{i}", type=int, choices=(0,1), default=None)
+        p.add_argument(f"--module{i}-gain", type=float, default=None)
+        p.add_argument(f"--module{i}-window", type=int, default=None)
+        p.add_argument(f"--module{i}-temperature", type=float, default=None)
     return p
+
+def resolve_modules(a, saved=None):
+    defaults = {"use_module1":0,"use_module2":0}
+    for i in (1,2):
+        defaults.update({f"module{i}_gain":0.1,f"module{i}_window":3,f"module{i}_temperature":1.0})
+    for k,v in defaults.items():
+        explicit=getattr(a,k)
+        chosen=saved.get(k,v) if saved is not None else (v if explicit is None else explicit)
+        if saved is not None and explicit is not None and explicit != chosen:
+            raise ValueError(f"Checkpoint architecture mismatch: {k}")
+        setattr(a,k,chosen)
+    if saved is not None and (a.use_module1 or a.use_module2) and saved.get("design_id") != DESIGN_ID:
+        raise ValueError("Checkpoint belongs to a different research branch")
+    for i in (1,2):
+        if getattr(a,f"use_module{i}") not in (0,1) or not 0 < getattr(a,f"module{i}_gain") <= 1 or getattr(a,f"module{i}_window") not in (3,5,7) or not 0.05 <= getattr(a,f"module{i}_temperature") <= 10:
+            raise ValueError(f"Invalid module{i} configuration")
+    a.design_id=DESIGN_ID
+    a.ablation=("baseline","module_b","module_a","module_ab")[2*a.use_module1+a.use_module2]
 
 def resolve(a):
     syn = a.dataset == "synapse"
+    saved = None
     if a.mode != "train":
         if not a.checkpoint or not a.checkpoint.is_file():
             raise FileNotFoundError("A valid --checkpoint is mandatory")
@@ -136,6 +161,7 @@ def resolve(a):
         a.saved_split_hashes = {k:v for k,v in saved.items() if k in ("isic_train_sha256","isic_val_sha256","train_list_sha256","test_list_sha256")}
         if saved.get("smoke") and not a.smoke:
             raise ValueError("Smoke checkpoint requires --smoke 1; never use it for formal results")
+    resolve_modules(a, saved)
     validate_best_dice_threshold(a.best_dice_threshold)
     a.img_size = (224 if syn else 256) if a.img_size is None else a.img_size
     a.t_max = (100 if syn else 50) if a.t_max is None else a.t_max
@@ -186,6 +212,7 @@ def reserve(a):
         return p
     root = a.output_root / ("SMOKE_TEST" if a.smoke else a.dataset)
     root = root / a.dataset if a.smoke else root
+    root = root / a.design_id / a.ablation
     base = root / f"img_{a.img_size}" / f"batch_{a.batch_size}" / f"epochs_{a.epochs}" / f"lr_{a.lr}" / f"tmax_{a.t_max}" / f"dp_{a.drop_path}" / f"selection_{a.selection_metric if a.mode == 'train' else a.checkpoint_selection_metric}" / f"seed_{a.seed}" / (a.mode+"_"+datetime.now().strftime("%Y%m%d%H%M%S"))
     i = 0
     while True:
@@ -569,7 +596,7 @@ def main():
         log.warning("ISIC author protocol: validation and final test share val; train=%d val/test=%d; root=%s; not an independent test",len(tr),len(va),a.isic_root)
     if cfg["selection_uses_test_vol"]:
         log.warning("Synapse Dice selection uses the shared 12-case test_vol; selected result is not an independent unbiased test estimate")
-    model=VMUNet(input_channels=3,num_classes=9 if a.dataset=="synapse" else 1,depths=[2,2,2,2],depths_decoder=[2,2,2,1],drop_path_rate=a.drop_path,load_ckpt_path=str(a.pretrained_weight) if a.mode=="train" and a.pretrain else None)
+    model=build_model(a,input_channels=3,num_classes=9 if a.dataset=="synapse" else 1,depths=[2,2,2,2],depths_decoder=[2,2,2,1],drop_path_rate=a.drop_path,load_ckpt_path=str(a.pretrained_weight) if a.mode=="train" and a.pretrain else None)
     if a.mode=="train" and a.pretrain:
         log.info("Loading pretrained %s SHA256=%s",a.pretrained_weight,cfg["pretrained_sha256"])
         load_author_pretrain(model,a.pretrained_weight,log)
