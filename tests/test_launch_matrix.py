@@ -13,6 +13,11 @@ class LaunchMatrix(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
             shutil.copytree(ROOT / "sh", work / "sh")
+            # Launcher now checks real entrypoint existence; fake only interpreter.
+            (work / "research_run.py").touch()
+            factory = work / "models/vmunet/research_261220/factory.py"
+            factory.parent.mkdir(parents=True)
+            factory.touch()
             bin_dir = work / "bin"
             bin_dir.mkdir()
             fake = bin_dir / "python"
@@ -24,7 +29,8 @@ class LaunchMatrix(unittest.TestCase):
                        CUDA_VISIBLE_DEVICES="0", SEED="17", BATCH_SIZE="3", MAX_EPOCHS="4",
                        IMG_SIZE="224", T_MAX="12", BASE_LR=".0003", NUM_WORKERS="2",
                        DATA_ROOT="/data with space", CHECKPOINT="/checkpoint with space.pth",
-                       RUN_DIR="/run with space", SAVE_PNG="0", TOP_N_ENABLED="0")
+                       RUN_DIR="/run with space", SAVE_PNG="0", TOP_N_ENABLED="0",
+                       use_module1="1", use_module2="0", MODULE1_GAIN="0.2")
             for dataset in ("synapse","isic17","isic18"):
                 for mode in ("train","test"):
                     capture.write_bytes(b"")
@@ -35,7 +41,7 @@ class LaunchMatrix(unittest.TestCase):
                                      ("--img-size","224"),("--t-max","12"),("--lr",".0003"),
                                      ("--num-workers","2"),("--data-root","/data with space"),
                                      ("--checkpoint","/checkpoint with space.pth"),("--run-dir","/run with space"),
-                                     ("--save-png","0")):
+                                     ("--save-png","0"),("--use_module1","1"),("--use_module2","0"),("--module1-gain","0.2")):
                         self.assertEqual(args[args.index(flag)+1],val)
             for log in (work/"logs").glob("*.exit"):
                 self.assertEqual(log.read_text().strip(),"0")

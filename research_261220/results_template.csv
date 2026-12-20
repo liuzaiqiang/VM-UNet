@@ -1,0 +1,1 @@
+design,dataset,seed,use_module1,use_module2,selection_protocol,checkpoint,dice,hd95,iou,precision,recall,aorta,gallbladder,left_kidney,right_kidney,liver,pancreas,spleen,stomach,params,thop_flops,gpu_peak_mib,inference_ms,notes
