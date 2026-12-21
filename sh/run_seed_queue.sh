@@ -5,9 +5,9 @@
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR/.."
-if (( $# < 2 )); then echo "Usage: $0 synapse|isic17|isic18 seed [seed...]"; exit 2; fi
+if (( $# < 2 )); then echo "Usage: $0 synapse|isic17|isic18|colondb seed [seed...]"; exit 2; fi
 dataset="$1"; shift
-case "$dataset" in synapse|isic17|isic18) ;; *) exit 2;; esac
+case "$dataset" in synapse|isic17|isic18|colondb) ;; *) exit 2;; esac
 for seed in "$@"; do [[ "$seed" =~ ^[0-9]+$ ]] || exit 2; done
 mkdir -p logs
 if [[ "${QUEUE_CHILD:-0}" != 1 && "${FOREGROUND:-0}" != 1 ]]; then

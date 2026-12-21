@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Real GPU smoke: three datasets, one small training run and one strict checkpoint test each.
+# Real GPU smoke: four datasets, one small training run and one strict checkpoint test each.
 # Does not overwrite formal runs; uses explicit SMOKE_TEST=1 and a unique temporary output root.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -16,12 +16,12 @@ unset TOP_N_THRESHOLD TOP_N_LOSS_THRESHOLD
 export SAVE_PNG="${SAVE_PNG:-1}"
 export USE_PRETRAIN="${USE_PRETRAIN:-1}"
 # Dataset-specific input paths can be set independently.
-for dataset in synapse isic17 isic18; do
+for dataset in synapse isic17 isic18 colondb; do
   train="$run/$dataset/train"
   test="$run/$dataset/test"
   mkdir -p "$train" "$test"
   case "$dataset" in
-    synapse) isic_root="" ;;
+    synapse|colondb) isic_root="" ;;
     isic17) isic_root="${ISIC17_ROOT:-}" ;;
     isic18) isic_root="${ISIC18_ROOT:-}" ;;
   esac
@@ -33,4 +33,4 @@ for dataset in synapse isic17 isic18; do
   [[ -s "$test/metrics.json" ]] || { echo "[ERROR] Missing smoke metrics: $test" >&2; exit 1; }
   echo "[SMOKE] PASS $dataset"
 done
-echo "[SMOKE] all three datasets passed; artifacts=$run; this is not a full training/evaluation result"
+echo "[SMOKE] all four datasets passed; artifacts=$run; this is not a full training/evaluation result"

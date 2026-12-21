@@ -28,7 +28,9 @@ matplotlib.use("Agg")
 from matplotlib import colors
 from research_paths import PROJECT_ROOT, DATA_ROOT, PRETRAINED_WEIGHT
 from research_synapse_metrics import case_counts, author_case_dice, crop_pair
-from research_topn import admits, insert, better, validate_topn, selection_split, selection_value, evaluated_checkpoint_name
+from research_topn import admits, insert, better, validate_topn, evaluated_checkpoint_name
+from research_colondb import (PROTOCOL as COLON_PROTOCOL, split_records, read_sample, scale_sizes,
+    structure_loss, train_batches, selection_split, selection_value)
 from research_best import validate_best_dice_threshold, best_dice_eligible
 from research_synapse_report import metric_means, format_metrics
 from research_isic import AUTHOR_PROTOCOL, author_isic_root, load_author_pairs, pair_digest, assert_disjoint
@@ -86,13 +88,13 @@ def row(path, values):
 def arg_parser():
     p = argparse.ArgumentParser()
     p.add_argument("mode", choices=["train", "val", "test"])
-    p.add_argument("dataset", choices=["synapse", "isic17", "isic18"])
-    p.add_argument("--selection-metric", choices=["loss", "dice"], default="loss")
+    p.add_argument("dataset", choices=["synapse", "isic17", "isic18", "colondb"])
+    p.add_argument("--selection-metric", choices=["loss", "dice"], default=None)
     # 独立于 TopN 的 Best 权重保存门槛，单位为百分数；0 表示关闭门槛。
-    p.add_argument("--best-dice-threshold", type=float, default=75.0)
+    p.add_argument("--best-dice-threshold", type=float, default=None)
     for name, typ, default in [
-        ("seed", int, 42), ("batch-size", int, 32), ("epochs", int, 300),
-        ("lr", float, .001), ("eta-min", float, .00001), ("weight-decay", float, .01),
+        ("seed", int, 42), ("batch-size", int, None), ("epochs", int, None),
+        ("lr", float, None), ("eta-min", float, None), ("weight-decay", float, None),
         ("img-size", int, None), ("t-max", int, None), ("drop-path", float, .2),
         ("num-workers", int, 0), ("amp", int, 0), ("save-last", int, 1),
         ("top-n", int, 5), ("top-n-enabled", int, 0), ("top-n-threshold", float, None),
@@ -102,12 +104,15 @@ def arg_parser():
         ("data-root", Path, DATA_ROOT), ("pretrained-weight", Path, PRETRAINED_WEIGHT),
         ("output-root", Path, PROJECT_ROOT/"model_pth"), ("checkpoint", Path, None),
         ("isic-root", Path, None), ("root-path", Path, None), ("volume-path", Path, None),
-        ("list-dir", Path, None), ("run-dir", Path, None)]:
+        ("list-dir", Path, None), ("run-dir", Path, None), ("colon-root", Path, None),
+        ("clip", float, None), ("augmentation", int, None), ("threshold", float, None),
+        ("pred-normalize", int, None), ("scale-rates", str, None), ("colon-scheduler", str, None)]:
         p.add_argument("--"+name, type=typ, default=default)
     return p
 
 def resolve(a):
     syn = a.dataset == "synapse"
+    colon = a.dataset == "colondb"
     if a.mode != "train":
         if not a.checkpoint or not a.checkpoint.is_file():
             raise FileNotFoundError("A valid --checkpoint is mandatory")
@@ -125,7 +130,17 @@ def resolve(a):
         a.selection_metric = a.checkpoint_selection_metric
         # 旧版权重没有此配置，按历史无门槛策略恢复；测试不受门槛限制。
         a.best_dice_threshold = saved.get("best_dice_threshold", 0.0)
-        if not syn:
+        if colon:
+            if saved.get("protocol") != COLON_PROTOCOL:
+                raise ValueError("Invalid ColonDB checkpoint protocol")
+            if a.colon_root is None and saved.get("colon_root"):
+                a.colon_root = Path(saved["colon_root"])
+            for key in ("colon_train_sha256","colon_val_sha256","colon_test_sha256"):
+                if not saved.get(key):
+                    raise ValueError(f"Missing ColonDB split fingerprint: {key}")
+            for k in ("clip","augmentation","threshold","pred_normalize","scale_rates","colon_scheduler"):
+                setattr(a,k,saved[k])
+        elif not syn:
             if saved.get("protocol") != AUTHOR_PROTOCOL:
                 raise ValueError("ISIC checkpoint was not trained with the author train/val protocol; use its original commit or retrain. Refusing to silently change evaluation data.")
             if a.isic_root is None and saved.get("isic_root"):
@@ -133,12 +148,29 @@ def resolve(a):
             for key in ("isic_train_sha256","isic_val_sha256"):
                 if not saved.get(key):
                     raise ValueError(f"Missing ISIC checkpoint split fingerprint: {key}")
-        a.saved_split_hashes = {k:v for k,v in saved.items() if k in ("isic_train_sha256","isic_val_sha256","train_list_sha256","test_list_sha256")}
+        a.saved_split_hashes = {k:v for k,v in saved.items() if k in ("isic_train_sha256","isic_val_sha256","train_list_sha256","test_list_sha256","colon_train_sha256","colon_val_sha256","colon_test_sha256")}
         if saved.get("smoke") and not a.smoke:
             raise ValueError("Smoke checkpoint requires --smoke 1; never use it for formal results")
+    for k,v in dict(batch_size=16 if colon else 32,epochs=200 if colon else 300,
+                    lr=.0001 if colon else .001,eta_min=.000001 if colon else .00001,
+                    weight_decay=.0001 if colon else .01,selection_metric="dice" if colon else "loss",
+                    best_dice_threshold=0.0 if colon else 75.0).items():
+        if getattr(a,k) is None:
+            setattr(a,k,v)
     validate_best_dice_threshold(a.best_dice_threshold)
-    a.img_size = (224 if syn else 256) if a.img_size is None else a.img_size
-    a.t_max = (100 if syn else 50) if a.t_max is None else a.t_max
+    a.img_size = (352 if colon else 224 if syn else 256) if a.img_size is None else a.img_size
+    a.t_max = (a.epochs if colon else 100 if syn else 50) if a.t_max is None else a.t_max
+    if colon:
+        for k,v in dict(clip=.5,augmentation=1,threshold=.5,pred_normalize=1,
+                        scale_rates="0.75 1.0 1.25",colon_scheduler="constant").items():
+            if getattr(a,k) is None:
+                setattr(a,k,v)
+        if isinstance(a.scale_rates,str):
+            a.scale_rates=[float(v) for v in a.scale_rates.replace(","," ").split()]
+        import math
+        if not math.isfinite(a.clip) or a.clip<0 or not 0<a.threshold<1 or a.augmentation not in (0,1) or a.pred_normalize not in (0,1) or a.colon_scheduler not in ("constant","cosine"):
+            raise ValueError("Invalid ColonDB options")
+        scale_sizes(a.img_size,a.scale_rates)
     if a.img_size < 32 or a.img_size % 32 or a.batch_size < 1 or a.epochs < 1 or a.t_max < 1 or a.num_workers < 0:
         raise ValueError("Invalid image size (must be multiple of 32), batch, epoch, T_max or workers")
     for k in ("amp", "save_last", "top_n_enabled", "smoke", "save_png", "save_probability", "pretrain"):
@@ -169,7 +201,9 @@ def resolve(a):
         primary = a.data_root/"Synapse/lists/lists_Synapse"
         alternate = a.data_root/"Synapse/lists/list_Synapse"
         a.list_dir = alternate if not primary.is_dir() and alternate.is_dir() else primary
-    if not syn:
+    if colon:
+        a.colon_root = (a.colon_root or a.data_root/"polyp/target/ColonDB").expanduser().resolve()
+    elif not syn:
         a.isic_root = (a.isic_root or author_isic_root(a.data_root,a.dataset)).expanduser().resolve()
     a.png_gc_interval = int(os.environ.get("PNG_GC_INTERVAL", "25"))
     if a.png_gc_interval < 0:
@@ -246,9 +280,31 @@ class ISIC(Dataset):
             return x.float(),y.float()
         return x.float(),y.float(),image,mask,self.ids[i]
 
+class ColonDB(Dataset):
+    def __init__(self,a,records,split):
+        self.ids,self.samples=records
+        self.size=a.img_size
+        self.training=split=="train"
+        self.augment=self.training and bool(a.augmentation)
+    def __len__(self):
+        return len(self.ids)
+    def __getitem__(self,i):
+        x,y,im,gt=read_sample(self.samples[i],self.size,self.augment)
+        x,y=torch.from_numpy(x),torch.from_numpy(y)
+        return (x,y) if self.training else (x,y,im,gt,self.ids[i])
+
 def datasets(a):
     if a.dataset=="synapse":
         return synapse_data(a)
+    if a.dataset=="colondb":
+        records,meta=split_records(a.colon_root)
+        tr,va,te=(ColonDB(a,records[split],split) for split in ("train","val","test"))
+        meta["paper_total_images"]=379
+        meta["paper_split_ratio"]="80:10:10"
+        meta["actual_split_counts"]=[len(tr),len(va),len(te)]
+        if sum(meta["actual_split_counts"]) != 379:
+            logging.getLogger("vmunet").warning("ColonDB total differs from EMCAD paper: %s",meta["actual_split_counts"])
+        return tr,va,te,meta
     tr,va=(ISIC(a,s) for s in ("train","val"))
     assert_disjoint(tr.ids,va.ids)
     # Paper IV-A specifies counts; counts alone cannot establish archive identity.
@@ -348,7 +404,7 @@ def evaluate(model,loader,a,criterion,full=False,output=None):
     case_details = []
     lesion_rows = []
     from research_diagnostics import Report, Confidence, surface_bundle
-    dataset_name={"synapse":"Synapse","isic17":"ISIC2017","isic18":"ISIC2018"}[a.dataset]
+    dataset_name={"synapse":"Synapse","isic17":"ISIC2017","isic18":"ISIC2018","colondb":"ColonDB"}[a.dataset]
     research=Report(output,dataset_name,["background"]+(list(CLASSES) if a.dataset=="synapse" else ["lesion"])) if output is not None and full else None
     start=time.perf_counter()
     for i,item in enumerate(loader):
@@ -436,17 +492,30 @@ def evaluate(model,loader,a,criterion,full=False,output=None):
                 evlog.info("SYNAPSE_CASE_DONE index=%d name=%s dice=%.6f seconds=%.3f resources=%s",i+1,name,float(np.mean(case)),time.perf_counter()-case_start,resource_snapshot())
         else:
             x,y,im,gt,n=item
-            prob=model(x.cuda())
-            losses.append(float(criterion(prob,y.cuda()).item()))
-            pred_small=prob[0,0].cpu().numpy()>=.5
+            colon=a.dataset=="colondb"
+            if colon:
+                logits=model.vmunet(x.cuda())
+                losses.append(float(criterion(logits,y.cuda()).item()))
+                prob=logits.sigmoid()
+            else:
+                prob=model(x.cuda())
+                losses.append(float(criterion(prob,y.cuda()).item()))
+            pred_small=prob[0,0].cpu().numpy()>=(a.threshold if colon else .5)
             true_small=y[0,0].numpy()>=.5
             counts += [(pred_small&true_small).sum(),(pred_small&~true_small).sum(),(~pred_small&true_small).sum(),(~pred_small&~true_small).sum()]
             gt=gt[0].numpy().astype(bool)
-            prob_orig=F.interpolate(prob,size=gt.shape,mode="bilinear",align_corners=False)[0,0].cpu().numpy()
-            pred=prob_orig>=.5
+            if colon:
+                raw_prob=F.interpolate(logits,size=gt.shape,mode="bilinear",align_corners=False).sigmoid()[0,0].cpu().numpy()
+                prob_orig=(raw_prob-raw_prob.min())/(raw_prob.max()-raw_prob.min()+1e-8) if a.pred_normalize else raw_prob
+            else:
+                prob_orig=F.interpolate(prob,size=gt.shape,mode="bilinear",align_corners=False)[0,0].cpu().numpy()
+                raw_prob=prob_orig
+            pred=prob_orig>=(a.threshold if colon else .5)
             tp,fp,fn,tn=int((pred&gt).sum()),int((pred&~gt).sum()),int((~pred&gt).sum()),int((~pred&~gt).sum())
-            d=2*tp/max(2*tp+fp+fn,1)
+            d=(2*tp+1e-6)/(2*tp+fp+fn+1e-6) if colon else 2*tp/max(2*tp+fp+fn,1)
             scores.append(d)
+            if colon:
+                ious.append((tp+1e-6)/(tp+fp+fn+1e-6))
             if output:
                 bundle=surface_bundle(pred,gt) if research is not None else None
                 if research is not None:
@@ -455,10 +524,10 @@ def evaluate(model,loader,a,criterion,full=False,output=None):
                 else:
                     hd95_value=float(metric.binary.hd95(pred,gt)) if pred.any() and gt.any() else None
                     assd_value=float(metric.binary.assd(pred,gt)) if pred.any() and gt.any() else None
-                record={"image":n[0],"dice":d,"iou":tp/max(tp+fp+fn,1),"precision":tp/max(tp+fp,1),"recall":tp/max(tp+fn,1),"specificity":tn/max(tn+fp,1),"mae":float(np.abs(prob_orig-gt).mean()),"hd95_grid":hd95_value,"assd_grid":assd_value,"TP":tp,"TN":tn,"FP":fp,"FN":fn}
+                record={"image":n[0],"dice":d,"iou":ious[-1] if colon else tp/max(tp+fp+fn,1),"precision":tp/max(tp+fp,1),"recall":tp/max(tp+fn,1),"specificity":tn/max(tn+fp,1),"mae":float(np.abs(prob_orig-gt).mean()),"hd95_grid":hd95_value,"assd_grid":assd_value,"TP":tp,"TN":tn,"FP":fp,"FN":fn}
                 if research is not None:
                     confidence=Confidence(2)
-                    confidence.add(pred,gt,np.where(pred,prob_orig,1-prob_orig))
+                    confidence.add(pred,gt,np.where(pred,raw_prob,1-raw_prob))
                     research.add_case(n[0],pred,gt,[dict(dice=d,hd95=hd95_value,surface_diagnostics=bundle[2] if bundle else {})],(np.array([[tn,fp],[fn,tp]],dtype=np.int64),None),confidence)
                 row(output/"per_sample.csv",record)
                 lesion_rows.append(record)
@@ -486,6 +555,15 @@ def evaluate(model,loader,a,criterion,full=False,output=None):
     if a.dataset!="synapse":
         tp,fp,fn,tn=map(int,counts)
         result.update(author_global_dice=2*tp/max(2*tp+fp+fn,1),author_global_iou=tp/max(tp+fp+fn,1),author_accuracy=(tp+tn)/max(tp+tn+fp+fn,1),author_sensitivity=tp/(tp+fn) if tp+fn else None,author_specificity=tn/(tn+fp) if tn+fp else None)
+    if a.dataset=="colondb":
+        result.update(iou=float(np.mean(ious)),images=len(scores))
+        if output and lesion_rows:
+            for key in ("hd95_grid","assd_grid","precision","recall","specificity","mae"):
+                values=[r[key] for r in lesion_rows if r[key] is not None]
+                result[key]=float(np.mean(values)) if values else None
+                if key in ("hd95_grid","assd_grid"):
+                    result[key+"_defined_count"]=len(values)
+            result["hd95"]=result["hd95_grid"]
     if output and lesion_rows:
         result["original_grid_confusion"] = {key:sum(r[key] for r in lesion_rows) for key in ("TP","TN","FP","FN")}
         result["resized_grid_confusion"] = dict(TP=tp,TN=tn,FP=fp,FN=fn)
@@ -552,6 +630,8 @@ def main():
             raise RuntimeError(f"Checkpoint split mismatch: {k}")
     cfg=vars(a).copy()
     cfg.update(metadata,train_count=len(tr),val_count=len(va),test_count=len(te),python=platform.python_version(),torch=torch.__version__,cuda=torch.version.cuda,gpu=torch.cuda.get_device_name(),conda=os.environ.get("CONDA_PREFIX"),classes=CLASSES if a.dataset=="synapse" else ["lesion"],depths=[2,2,2,2],depths_decoder=[2,2,2,1],optimizer="AdamW",scheduler="CosineAnnealingLR",selection_split=selection_split(a.dataset,a.selection_metric if a.mode=="train" else a.checkpoint_selection_metric),selection_direction="min" if (a.selection_metric if a.mode=="train" else a.checkpoint_selection_metric)=="loss" else "max",selection_dice_definition="author_case_organ_mean" if a.dataset=="synapse" else "author_global_resized_confusion_dice",selection_uses_test_vol=(a.dataset=="synapse" and (a.selection_metric if a.mode=="train" else a.checkpoint_selection_metric)=="dice"))
+    if a.dataset=="colondb":
+        cfg.update(scheduler=a.colon_scheduler, selection_dice_definition="original_grid_macro_dice",loss="single_head_weighted_bce_iou",scale_sizes=scale_sizes(a.img_size,a.scale_rates),probability_normalize=a.pred_normalize)
     if a.mode=="train":
         cfg["validation_interval_epochs"]=1
         cfg["validation_split"]="test_vol" if a.dataset=="synapse" else "val"
@@ -565,7 +645,7 @@ def main():
         cfg["checkpoint_sha256"]=sha(a.checkpoint)
     atomic_json(run/"config.json",cfg)
     log.info("CONFIG %s",json.dumps(cfg,default=str,ensure_ascii=False))
-    if a.dataset!="synapse":
+    if a.dataset in ("isic17","isic18"):
         log.warning("ISIC author protocol: validation and final test share val; train=%d val/test=%d; root=%s; not an independent test",len(tr),len(va),a.isic_root)
     if cfg["selection_uses_test_vol"]:
         log.warning("Synapse Dice selection uses the shared 12-case test_vol; selected result is not an independent unbiased test estimate")
@@ -580,7 +660,7 @@ def main():
     model.eval()
     with torch.no_grad():
         utils.cal_params_flops(model,a.img_size,log)
-    criterion=utils.CeDiceLoss(9,[1,1]) if a.dataset=="synapse" else utils.BceDiceLoss(1,1)
+    criterion=utils.CeDiceLoss(9,[1,1]) if a.dataset=="synapse" else structure_loss if a.dataset=="colondb" else utils.BceDiceLoss(1,1)
     loader=lambda ds,b,shuffle: DataLoader(ds,batch_size=b,shuffle=shuffle,num_workers=a.num_workers,pin_memory=True)
     vl=loader(va,1,False)
     tl=vl if te is va else loader(te,1,False)
@@ -590,7 +670,7 @@ def main():
         log.info("Evaluation %s",evaluate(model,vl if a.mode=="val" else tl,a,criterion,True,run))
         return
     optimizer=torch.optim.AdamW(model.parameters(),lr=a.lr,weight_decay=a.weight_decay)
-    scheduler=torch.optim.lr_scheduler.CosineAnnealingLR(optimizer,T_max=a.t_max,eta_min=a.eta_min)
+    scheduler=(torch.optim.lr_scheduler.LambdaLR(optimizer,lambda _:1.0) if a.dataset=="colondb" and a.colon_scheduler=="constant" else torch.optim.lr_scheduler.CosineAnnealingLR(optimizer,T_max=a.t_max,eta_min=a.eta_min))
     scaler=torch.cuda.amp.GradScaler(enabled=bool(a.amp))
     train_loader=loader(tr,a.batch_size,True)
     # best 记录全部轮次的历史最优值，即使该值尚未达到权重保存门槛。
@@ -603,8 +683,9 @@ def main():
         start=time.perf_counter(); losses=[]
         lr=optimizer.param_groups[0]["lr"]
         log.info("TRAIN_EPOCH_START epoch=%d batches=%d",epoch,len(train_loader))
-        for i,item in enumerate(train_loader):
-            if a.smoke and i>=a.max_train_batches:
+        batches=train_batches(train_loader,a) if a.dataset=="colondb" else train_loader
+        for i,item in enumerate(batches):
+            if a.dataset!="colondb" and a.smoke and i>=a.max_train_batches:
                 break
             trace_batch=batch_log_interval>0 and i%batch_log_interval==0
             if trace_batch:
@@ -616,7 +697,7 @@ def main():
                 raise ValueError("Illegal Synapse training labels")
             optimizer.zero_grad()
             with torch.cuda.amp.autocast(enabled=bool(a.amp)):
-                out=model(x); loss=criterion(out,y)
+                out=model.vmunet(x) if a.dataset=="colondb" else model(x); loss=criterion(out,y)
             if not torch.isfinite(loss):
                 raise FloatingPointError("Nonfinite loss")
             scaler.scale(loss).backward()
@@ -628,6 +709,9 @@ def main():
                 key,p=next(((k,p) for k,p in grads if p.grad.abs().max()>0),("",None))
                 if p is None: raise RuntimeError("All smoke gradients zero")
                 before=p.detach().clone()
+            if a.dataset=="colondb" and a.clip>0:
+                if not a.smoke: scaler.unscale_(optimizer)
+                torch.nn.utils.clip_grad_value_(model.parameters(),a.clip)
             scaler.step(optimizer); scaler.update()
             if a.smoke:
                 if torch.equal(before,p.detach()):
@@ -742,6 +826,9 @@ def main():
             log.info("TRAIN COMPLETE: Synapse final automatic test disabled; checkpoint=%s; use sh/start_test_synapse.sh for standalone testing", (run/best_name).resolve())
         else:
             log.info("TRAIN COMPLETE: Synapse final automatic test disabled; no best.pth met the saving policy; see best_observed.json")
+        return
+    if a.dataset == "colondb":
+        log.info("TRAIN COMPLETE: ColonDB independent test reserved for explicit start_test_colondb.sh; best=%s",best_name)
         return
     # ISIC2017/2018 follow the author: automatic testing on the same val loader.
     # 无合格 Best 时正常结束，不自动以 last 或 TopN 替代，也不加载不存在的文件。

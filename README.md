@@ -92,3 +92,6 @@ python train_synapse.py  # Train and test VM-UNet on the Synapse dataset.
 - We thank the authors of [VMamba](https://github.com/MzeroMiko/VMamba) and [Swin-UNet](https://github.com/HuCaoFighting/Swin-Unet) for their open-source codes.
 
 
+
+## ColonDB (2026-12-22)
+See [ColonDB data and training protocol](docs/COLONDB_SUPPORT.md). Existing Synapse/ISIC behavior is unchanged. ColonDB uses independent train/val/test from the EMCAD target dataset, and supports the same background seed queue.

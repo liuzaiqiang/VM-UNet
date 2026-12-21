@@ -9,7 +9,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 
 class LaunchMatrix(unittest.TestCase):
-    def test_six_launchers_and_seed_queue(self):
+    def test_eight_launchers_and_seed_queue(self):
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
             shutil.copytree(ROOT / "sh", work / "sh")
@@ -25,7 +25,7 @@ class LaunchMatrix(unittest.TestCase):
                        IMG_SIZE="224", T_MAX="12", BASE_LR=".0003", NUM_WORKERS="2",
                        DATA_ROOT="/data with space", CHECKPOINT="/checkpoint with space.pth",
                        RUN_DIR="/run with space", SAVE_PNG="0", TOP_N_ENABLED="0")
-            for dataset in ("synapse","isic17","isic18"):
+            for dataset in ("synapse","isic17","isic18","colondb"):
                 for mode in ("train","test"):
                     capture.write_bytes(b"")
                     subprocess.run(["bash",f"sh/start_{mode}_{dataset}.sh"],cwd=work,env=env,check=True,capture_output=True)
@@ -40,12 +40,13 @@ class LaunchMatrix(unittest.TestCase):
             for log in (work/"logs").glob("*.exit"):
                 self.assertEqual(log.read_text().strip(),"0")
             capture.write_bytes(b"")
-            subprocess.run(["bash","sh/run_seed_queue.sh","synapse","7","9"],cwd=work,env=env,check=True,capture_output=True)
+            subprocess.run(["bash","sh/run_seed_queue.sh","colondb","7","9"],cwd=work,env=env,check=True,capture_output=True)
             lines=capture.read_bytes().decode().splitlines()
             self.assertEqual(len(lines),2)
             for line,seed in zip(lines,("7","9")):
                 args=line.split("\0")
                 self.assertEqual(args[args.index("--seed")+1],seed)
+                self.assertEqual(args[5],"colondb")
 
     def test_conda_override_derives_prefix(self):
         with tempfile.TemporaryDirectory() as tmp:
