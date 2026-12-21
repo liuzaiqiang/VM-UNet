@@ -44,7 +44,7 @@ esac
 
 # 训练轮数、batch、学习率均可覆盖，不强制和 EMCAD 相同。
 if [[ "$DATASET" == colondb ]]; then
-  default_batch=16; default_epochs=200; default_lr=0.0001; default_wd=0.0001; default_eta=0.000001
+  default_batch=8; default_epochs=200; default_lr=0.0001; default_wd=0.0001; default_eta=0.000001
 else
   default_batch=8; default_epochs=300; default_lr=0.001; default_wd=0.01; default_eta=0.00001
 fi
@@ -53,7 +53,7 @@ args=("$MODE" "$DATASET" --seed "${SEED:-42}" --batch-size "${BATCH_SIZE:-$defau
 
 
 # 默认路径由 Python 解析上四级；显式环境变量仅在用户设置后覆盖。
-for pair in BEST_DICE_THRESHOLD:best-dice-threshold TOP_N_THRESHOLD:top-n-threshold TOP_N_LOSS_THRESHOLD:top-n-loss-threshold IMG_SIZE:img-size T_MAX:t-max DATA_ROOT:data-root PRETRAINED_WEIGHT:pretrained-weight OUTPUT_ROOT:output-root CHECKPOINT:checkpoint ISIC_ROOT:isic-root ROOT_PATH:root-path VOLUME_PATH:volume-path LIST_DIR:list-dir RUN_DIR:run-dir COLON_ROOT:colon-root CLIP:clip USE_AUGMENTATION:augmentation THRESHOLD:threshold PRED_NORMALIZE:pred-normalize SCALE_RATES:scale-rates COLON_SCHEDULER:colon-scheduler; do
+for pair in BEST_DICE_THRESHOLD:best-dice-threshold TOP_N_THRESHOLD:top-n-threshold TOP_N_LOSS_THRESHOLD:top-n-loss-threshold IMG_SIZE:img-size T_MAX:t-max DATA_ROOT:data-root PRETRAINED_WEIGHT:pretrained-weight OUTPUT_ROOT:output-root CHECKPOINT:checkpoint ISIC_ROOT:isic-root ROOT_PATH:root-path VOLUME_PATH:volume-path LIST_DIR:list-dir RUN_DIR:run-dir COLON_ROOT:colon-root USE_AUGMENTATION:augmentation THRESHOLD:threshold PRED_NORMALIZE:pred-normalize; do
   key="${pair%%:*}"; flag="${pair#*:}"
   if [[ -n "${!key:-}" ]]; then args+=("--$flag" "${!key}"); fi
 done

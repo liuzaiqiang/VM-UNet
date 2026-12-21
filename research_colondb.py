@@ -1,5 +1,4 @@
 """ColonDB independent train/val/test protocol, shared EMCAD pre-split assets."""
-import math
 import random
 from pathlib import Path
 from research_isic import pair_digest
@@ -51,14 +50,6 @@ def split_records(root):
         meta[f"colon_{split}_sha256"] = pair_digest(ids, pairs)
     return records, meta
 
-def scale_sizes(size, rates):
-    if not rates or any(not math.isfinite(r) or r <= 0 for r in rates):
-        raise ValueError("SCALE_RATES must be positive finite values")
-    sizes = [int(round(size*r/32)*32) for r in rates]
-    if min(sizes) < 32:
-        raise ValueError("Every multiscale size must be >=32")
-    return sizes
-
 def selection_split(dataset, metric):
     return "val" if dataset == "colondb" else original_split(dataset, metric)
 
@@ -96,29 +87,7 @@ def read_sample(pair, size, augment=False):
     y = (np.array(mask.resize((size,size), Image.NEAREST))>0).astype(np.float32)
     return x.transpose(2,0,1).copy(), y[None].copy(), original, (gt>0).astype(np.uint8)
 
-def structure_loss(logits, mask):
-    """EMCAD weighted BCE + weighted IoU, one VM-UNet logit head (no invented deep supervision)."""
-    import torch
-    import torch.nn.functional as F
-    logits, mask = logits.float(), mask.float()
-    w = 1+5*(F.avg_pool2d(mask,31,1,15)-mask).abs()
-    bce = (w*F.binary_cross_entropy_with_logits(logits,mask,reduction="none")).sum((2,3))/w.sum((2,3))
-    p = logits.sigmoid()
-    inter = (p*mask*w).sum((2,3))
-    union = ((p+mask)*w).sum((2,3))
-    return (bce+1-(inter+1)/(union-inter+1)).mean()
-
-def train_batches(loader, a):
-    """One optimizer update per scale, same original batch; no extra data split."""
-    import torch.nn.functional as F
-    sizes = scale_sizes(a.img_size, a.scale_rates)
-    for i, (x,y) in enumerate(loader):
-        if a.smoke and i>=a.max_train_batches:
-            break
-        x,y=x.cuda().float(),y.cuda().float()
-        for size in sizes:
-            if size==a.img_size:
-                yield x,y
-            else:
-                yield (F.interpolate(x, size=(size,size),mode="bilinear",align_corners=True),
-                       F.interpolate(y, size=(size,size),mode="nearest"))
+def binary_png(mask):
+    """Visual binary masks use 0/255; metrics/NPZ retain original 0/1 IDs."""
+    import numpy as np
+    return (np.asarray(mask)>0).astype(np.uint8)*255
