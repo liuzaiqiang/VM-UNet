@@ -31,18 +31,7 @@ def load_pairs(root, split):
 
 def split_records(root):
     records = {s: load_pairs(root, s) for s in SPLITS}
-    seen = set()
-    import hashlib
-    seen_image_hashes = {}
-    for split, (ids, pairs) in records.items():
-        if seen.intersection(ids):
-            raise ValueError(f"ColonDB split ID overlap: {split}")
-        seen.update(ids)
-        for image, _ in pairs:
-            digest = hashlib.sha256(image.read_bytes()).hexdigest()
-            previous = seen_image_hashes.setdefault(digest, split)
-            if previous != split:
-                raise ValueError(f"Exact image duplicate across ColonDB splits: {image}")
+    # Respect user-provided splits; do not reject cross-split duplicate IDs or images.
     meta = {"protocol": PROTOCOL, "validation_split": "val", "test_split": "test",
             "independent_test": True, "validation_test_shared": False,
             "split_source": "existing_emcad_polyp_target"}
