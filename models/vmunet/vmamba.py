@@ -439,6 +439,8 @@ class SS2D(nn.Module):
         # dts = dts + self.dt_projs_bias.view(1, K, -1, 1)
 
         xs = xs.float().view(B, -1, L) # (b, k * d, l)
+        if hasattr(self, 'mod_a'):
+            dts = self.mod_a(x, dts)
         dts = dts.contiguous().float().view(B, -1, L) # (b, k * d, l)
         Bs = Bs.float().view(B, K, -1, L) # (b, k, d_state, l)
         Cs = Cs.float().view(B, K, -1, L) # (b, k, d_state, l)
@@ -688,7 +690,10 @@ class VSSLayer_up(nn.Module):
     # 形状提示：常见格式是 [B,C,H,W] 或 [B,H,W,C]，遇到 permute / view / reshape 要逐项核实。
     def forward(self, x):
         if self.upsample is not None:
-            x = self.upsample(x)
+            if hasattr(self, 'mod_c'):
+                x = self.mod_c(self.upsample(x),x)
+            else:
+                x = self.upsample(x)
         for blk in self.blocks:
             if self.use_checkpoint:
                 x = checkpoint.checkpoint(blk, x)
@@ -821,7 +826,10 @@ class VSSM(nn.Module):
             if inx == 0:
                 x = layer_up(x)
             else:
-                x = layer_up(x+skip_list[-inx])
+                if hasattr(self, 'mod_b') and str(inx) in self.mod_b:
+                    x = layer_up(self.mod_b[str(inx)](x,skip_list[-inx]))
+                else:
+                    x = layer_up(x+skip_list[-inx])
 
         # 返回值可能为 logits、概率、特征、loss 或指标；结合上游调用核实。
         return x
@@ -856,10 +864,3 @@ class VSSM(nn.Module):
         
         # 返回值可能为 logits、概率、特征、loss 或指标；结合上游调用核实。
         return x
-
-
-
-
-    
-
-
