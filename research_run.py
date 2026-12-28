@@ -37,6 +37,7 @@ from research_isic import AUTHOR_PROTOCOL, author_isic_root, load_author_pairs, 
 from datasets.dataset import Synapse_dataset, RandomGenerator
 from models.vmunet.vmunet import VMUNet
 import utils
+from models.vmunet.innovations.registry import configuration, attach
 
 from research_synapse_visualization import CLASSES, COLOR_NAMES, save_emcad_slice, check_synapse_png
 
@@ -111,6 +112,7 @@ def arg_parser():
     return p
 
 def resolve(a):
+    saved = None
     syn = a.dataset == "synapse"
     colon = a.dataset == "colondb"
     if a.mode != "train":
@@ -208,6 +210,7 @@ def resolve(a):
         raise ValueError("PNG_GC_INTERVAL must be >= 0")
     if a.mode == "train" and a.pretrain and not a.pretrained_weight.is_file():
         raise FileNotFoundError(f"Missing VMamba-S checkpoint: {a.pretrained_weight}")
+    a.innovation = configuration(saved)
     return a
 
 def reserve(a):
@@ -218,6 +221,7 @@ def reserve(a):
         return p
     root = a.output_root / ("SMOKE_TEST" if a.smoke else a.dataset)
     root = root / a.dataset if a.smoke else root
+    root = root / a.innovation['branch'] / ("ABC_"+"".join(map(str,a.innovation['flags'])))
     base = root / f"img_{a.img_size}" / f"batch_{a.batch_size}" / f"epochs_{a.epochs}" / f"lr_{a.lr}" / f"tmax_{a.t_max}" / f"dp_{a.drop_path}" / f"selection_{a.selection_metric if a.mode == 'train' else a.checkpoint_selection_metric}" / f"seed_{a.seed}" / (a.mode+"_"+datetime.now().strftime("%Y%m%d%H%M%S"))
     i = 0
     while True:
@@ -604,6 +608,18 @@ def load_author_pretrain(model,path,log):
     total=sum(v.numel() for v in parameters.values())
     log.info("PRETRAIN randomly initialized or nonloaded parameters=%s, parameter element coverage=%d/%d (%.4f%%)",sorted(set(parameters)-loaded),n,total,100*n/total)
 
+def load_strict(model, path):
+    """Accept historical THOP scalar counters only. Never relax model-key matching."""
+    state = torch.load(path, map_location="cpu")
+    expected = model.state_dict()
+    valid = {((k+".") if k else "")+counter for k,_ in model.named_modules()
+             for counter in ("total_ops","total_params")}
+    for key in (state.keys()-expected.keys()) & valid:
+        if isinstance(state[key],torch.Tensor) and state[key].shape == (1,):
+            del state[key]
+    model.load_state_dict(state,strict=True)
+
+
 def main():
     a=resolve(arg_parser().parse_args())
     # 正式训练默认精简日志；故障排查可用环境变量显式打开细粒度诊断。
@@ -661,18 +677,30 @@ def main():
         log.info("Loading pretrained %s SHA256=%s",a.pretrained_weight,cfg["pretrained_sha256"])
         load_author_pretrain(model,a.pretrained_weight,log)
         log.info("Pretrained load completed without exception")
+    attach(model.vmunet,a.innovation)
+    cfg.update(output_dir=str(run),parameters=sum(p.numel() for p in model.parameters()))
+    atomic_json(run/"config.json",cfg)
     model=model.cuda()
     log.info("MODEL %s",model)
     log.info("PARAMS total=%d trainable=%d",sum(p.numel() for p in model.parameters()),sum(p.numel() for p in model.parameters() if p.requires_grad))
     model.eval()
     with torch.no_grad():
-        utils.cal_params_flops(model,a.img_size,log)
+        original_buffers = set(dict(model.named_buffers()))
+        try:
+            utils.cal_params_flops(model,a.img_size,log)
+        finally:
+            # Some THOP versions leave profiling counters on unrecognised layers.
+            for prefix, module in model.named_modules():
+                for counter in ("total_ops","total_params"):
+                    key = (prefix+"." if prefix else "")+counter
+                    if counter in module._buffers and key not in original_buffers:
+                        delattr(module,counter)
     criterion=utils.CeDiceLoss(9,[1,1]) if a.dataset=="synapse" else utils.BceDiceLoss(1,1)
     loader=lambda ds,b,shuffle: DataLoader(ds,batch_size=b,shuffle=shuffle,num_workers=a.num_workers,pin_memory=True)
     vl=loader(va,1,False)
     tl=vl if te is va else loader(te,1,False)
     if a.mode!="train":
-        model.load_state_dict(torch.load(a.checkpoint,map_location="cpu"),strict=True)
+        load_strict(model,a.checkpoint)
         log.info("Strict checkpoint loaded: %s",a.checkpoint)
         log.info("Evaluation %s",evaluate(model,vl if a.mode=="val" else tl,a,criterion,True,run))
         return
@@ -838,7 +866,7 @@ def main():
     if not best_saved:
         log.info("TRAIN COMPLETE: ISIC automatic final test skipped because no best.pth met the saving policy; see best_observed.json")
         return
-    model.load_state_dict(torch.load(run/"best.pth",map_location="cpu"),strict=True)
+    load_strict(model,run/"best.pth")
     log.info("Strict best checkpoint reload successful: %s", (run/"best.pth").resolve())
     log.info("FINAL %s",evaluate(model,tl,a,criterion,True,run))
 
@@ -849,3 +877,6 @@ if __name__=="__main__":
     except Exception:
         logging.getLogger("vmunet").exception("RUN_FAILED")
         raise
+    finally:
+        logging.shutdown()
+        gc.collect()
