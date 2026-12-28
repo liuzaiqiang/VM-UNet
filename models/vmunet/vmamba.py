@@ -519,6 +519,8 @@ class SS2D(nn.Module):
         y = y1 + y2 + y3 + y4
         y = torch.transpose(y, dim0=1, dim1=2).contiguous().view(B, H, W, -1)
         y = self.out_norm(y)
+        if hasattr(self, 'mod_a'):
+            z = self.mod_a(x,z)
         y = y * F.silu(z)
         out = self.out_proj(y)
         if self.dropout is not None:
@@ -620,6 +622,8 @@ class VSSLayer(nn.Module):
                 x = blk(x)
         
         if self.downsample is not None:
+            if hasattr(self, 'mod_c'):
+                x = self.mod_c(x)
             x = self.downsample(x)
 
         # 返回值可能为 logits、概率、特征、loss 或指标；结合上游调用核实。
@@ -821,7 +825,10 @@ class VSSM(nn.Module):
             if inx == 0:
                 x = layer_up(x)
             else:
-                x = layer_up(x+skip_list[-inx])
+                if hasattr(self, 'mod_b') and str(inx) in self.mod_b:
+                    x = layer_up(self.mod_b[str(inx)](x,skip_list[-inx]))
+                else:
+                    x = layer_up(x+skip_list[-inx])
 
         # 返回值可能为 logits、概率、特征、loss 或指标；结合上游调用核实。
         return x
@@ -856,10 +863,3 @@ class VSSM(nn.Module):
         
         # 返回值可能为 logits、概率、特征、loss 或指标；结合上游调用核实。
         return x
-
-
-
-
-    
-
-
