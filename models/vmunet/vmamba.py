@@ -516,7 +516,10 @@ class SS2D(nn.Module):
         x = self.act(self.conv2d(x)) # (b, d, h, w)
         y1, y2, y3, y4 = self.forward_core(x)
         assert y1.dtype == torch.float32
-        y = y1 + y2 + y3 + y4
+        if hasattr(self, 'mod_a'):
+            y = self.mod_a(x, (y1,y2,y3,y4))
+        else:
+            y = y1 + y2 + y3 + y4
         y = torch.transpose(y, dim0=1, dim1=2).contiguous().view(B, H, W, -1)
         y = self.out_norm(y)
         y = y * F.silu(z)
@@ -686,9 +689,11 @@ class VSSLayer_up(nn.Module):
 
     # 函数 forward：前向传播：接受输入张量并输出特征或预测；建议逐行在纸上跟踪 B、C、H、W 变化。 
     # 形状提示：常见格式是 [B,C,H,W] 或 [B,H,W,C]，遇到 permute / view / reshape 要逐项核实。
-    def forward(self, x):
+    def forward(self, x, router=None):
         if self.upsample is not None:
             x = self.upsample(x)
+            if hasattr(self, 'mod_c'):
+                x = self.mod_c(x,router)
         for blk in self.blocks:
             if self.use_checkpoint:
                 x = checkpoint.checkpoint(blk, x)
@@ -821,7 +826,10 @@ class VSSM(nn.Module):
             if inx == 0:
                 x = layer_up(x)
             else:
-                x = layer_up(x+skip_list[-inx])
+                if hasattr(self, 'mod_b') and str(inx) in self.mod_b:
+                    x = layer_up(self.mod_b[str(inx)](x,skip_list[-inx]), getattr(self,"shared_router",None))
+                else:
+                    x = layer_up(x+skip_list[-inx], getattr(self,"shared_router",None))
 
         # 返回值可能为 logits、概率、特征、loss 或指标；结合上游调用核实。
         return x
@@ -856,10 +864,3 @@ class VSSM(nn.Module):
         
         # 返回值可能为 logits、概率、特征、loss 或指标；结合上游调用核实。
         return x
-
-
-
-
-    
-
-
