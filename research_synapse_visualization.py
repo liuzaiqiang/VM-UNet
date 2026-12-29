@@ -32,16 +32,34 @@ def save_emcad_slice(output, case, index, image, gt, pred):
             raise ValueError(f"Invalid Synapse slice shape: {case}/{index}/{kind}")
         # 只叠加前景 1..8；背景 0 不染色，保留原始 CT。
         masks = [labels == c for c in range(1, 9)]
-        fig = overlay_masks(image, masks, labels=CLASSES,
-                            colors=EMCAD_CMAP.copy(), mask_alpha=0.5)
+        # Keep the original renderer on compatible installations. Newer
+        # releases changed both the mask layout and the blending contract.
+        from inspect import signature
+        prior = set(plt.get_fignums())
+        fig = None
         try:
+            if "mask_alpha" in signature(overlay_masks).parameters:
+                fig = overlay_masks(image, masks, labels=CLASSES,
+                                    colors=EMCAD_CMAP.copy(), mask_alpha=0.5)
+            else:
+                fig, ax = plt.subplots(figsize=(6, 6))
+                ax.imshow(image, cmap="gray", interpolation="nearest")
+                rgba = np.zeros((*image.shape, 4), dtype=np.float32)
+                for mask, color in zip(masks, EMCAD_CMAP.values()):
+                    rgba[mask] = colors.to_rgba(color, alpha=.5)
+                ax.imshow(rgba, interpolation="nearest")
+                ax.set_axis_off()
             fig.savefig(output / f"{case}_{index}_{kind}.png",
                         bbox_inches="tight", dpi=300)
         finally:
             try:
-                fig.clear()
+                if fig is not None:
+                    fig.clear()
             finally:
-                plt.close(fig)
+                if fig is not None:
+                    plt.close(fig)
+                for number in set(plt.get_fignums()) - prior:
+                    plt.close(number)
         del fig, masks
 
 

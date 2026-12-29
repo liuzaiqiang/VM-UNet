@@ -440,6 +440,9 @@ class SS2D(nn.Module):
 
         xs = xs.float().view(B, -1, L) # (b, k * d, l)
         dts = dts.contiguous().float().view(B, -1, L) # (b, k * d, l)
+        if hasattr(self, 'mod_a'):
+            Bs, Cs = self.mod_a(x, Bs, Cs)
+            Bs = Bs.contiguous()
         Bs = Bs.float().view(B, K, -1, L) # (b, k, d_state, l)
         Cs = Cs.float().view(B, K, -1, L) # (b, k, d_state, l)
         Ds = self.Ds.float().view(-1) # (k * d)
@@ -620,7 +623,10 @@ class VSSLayer(nn.Module):
                 x = blk(x)
         
         if self.downsample is not None:
-            x = self.downsample(x)
+            if hasattr(self, 'mod_c'):
+                x = self.mod_c(self.downsample(x),x)
+            else:
+                x = self.downsample(x)
 
         # 返回值可能为 logits、概率、特征、loss 或指标；结合上游调用核实。
         return x
@@ -821,7 +827,10 @@ class VSSM(nn.Module):
             if inx == 0:
                 x = layer_up(x)
             else:
-                x = layer_up(x+skip_list[-inx])
+                if hasattr(self, 'mod_b') and str(inx) in self.mod_b:
+                    x = layer_up(self.mod_b[str(inx)](x,skip_list[-inx]))
+                else:
+                    x = layer_up(x+skip_list[-inx])
 
         # 返回值可能为 logits、概率、特征、loss 或指标；结合上游调用核实。
         return x
@@ -856,10 +865,3 @@ class VSSM(nn.Module):
         
         # 返回值可能为 logits、概率、特征、loss 或指标；结合上游调用核实。
         return x
-
-
-
-
-    
-
-
