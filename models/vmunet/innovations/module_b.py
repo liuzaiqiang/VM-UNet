@@ -1,0 +1,12 @@
+"""局部符号直方图 | 261229_3M_20_ctc_lsh_cmc"""
+from .ops import box, layout, restore, Correction
+
+
+class ModuleB(Correction):
+    def forward(self, decoder, skip):
+        if decoder.shape != skip.shape:
+            raise ValueError("Skip shape mismatch")
+        d, s = layout(decoder), layout(skip)
+        p=box((s>0).float()); q=box((d>0).float())
+        delta=(p-q)*(s+d)+(.5-(p-q).abs())*(s-d)
+        return decoder+skip+restore(self.scale()*delta,decoder)
